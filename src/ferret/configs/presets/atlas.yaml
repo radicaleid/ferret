@@ -1,0 +1,38 @@
+# Environment preset: ATLAS. What an interactive ATLAS login gives a job that is not interactive:
+# `setupATLAS` (then asetup, lsetup), ATLAS_LOCAL_ROOT_BASE, the site's Frontier servers, and
+# ATLAS's OS images on /cvmfs by short name. Used by the site batch script of `ferret adopt` for
+# plain scripts; a site enables it with `default_presets: [atlas]`, a job with --preset atlas.
+name: atlas
+description: "ATLAS software environment: setupATLAS/asetup/lsetup from ALRB on /cvmfs, Frontier, el9/centos7 images"
+
+# exported before the job's script runs ({site.<dotted key>} = a value of the site profile; a
+# missing value drops the line)
+env:
+  ATLAS_LOCAL_ROOT_BASE: "{site.software.atlas_local_root_base}"   # one place: the site profile
+  FRONTIER_SERVER: "{site.network.frontier_server}"
+
+# read by every bash the job's script starts (BASH_ENV): a batch shell has no aliases and no ~/.bashrc
+login_env: |
+  shopt -s expand_aliases
+  alias setupATLAS='source ${ATLAS_LOCAL_ROOT_BASE}/user/atlasLocalSetup.sh'
+
+# ATLAS jobs always run in an ATLAS OS container (Athena releases are built for it, not for the
+# host's OS). Where the site profile has software.alrb_container, the container is entered the ATLAS
+# way, through ALRB: `setupATLAS -c <image> --swtype <runtime> -m <dir> ...` with the job's script as
+# the container payload (ALRB_CONT_RUNPAYLOAD, as the PanDA pilot does); elsewhere with
+# `apptainer exec` on the image from `containers` below. Per job: --container IMAGE (el9, centos7,
+# a registry URI such as docker://registry.cern.ch/atlas/athena:25.0.52, a path), --swtype
+# apptainer|podman|shifter, --container none (run on the node itself).
+container:
+  required: true
+  enter: alrb
+  image: el9
+
+# --container <short name> for `apptainer exec` (a site's software.container_aliases wins, e.g.
+# where /cvmfs is only mounted inside the container). ALRB resolves these names itself.
+containers:
+  el9: /cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-almalinux9
+  centos7: /cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-centos7
+
+# where to look for /cvmfs on the node
+cvmfs_probe: /cvmfs/atlas.cern.ch/repo

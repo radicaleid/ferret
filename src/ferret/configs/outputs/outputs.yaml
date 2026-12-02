@@ -1,0 +1,66 @@
+# What Ferret writes for each run, on the facility and on this machine.
+#
+# `level` picks a set (levels: below); `items` turns single ones on or off on top of it. Change them
+# in $FERRET_HOME/user/config.yaml under `outputs:` (only what differs), e.g.
+#     outputs: {level: minimal, items: {record.timeline: on}}
+# or per job: --output level=full --output log.stamp=off (a level given per job starts from that
+# level alone: the items of user/config.yaml are not added to it). `ferret config outputs` prints
+# the result and where each value came from.
+#
+# The job's own files, its inputs, GlobusIRI's files and the job's stdout/stderr are always there;
+# so are the bundle's workflow_summary.json and ferret_submission.json (re-rendering and resubmit
+# need them).
+
+level: standard
+items: {}
+
+levels:
+  minimal: [local.run_json, local.iri_report]
+  standard: [log.stamp, log.ferret, results, record.timeline, record.usage,
+             local.unpack, local.run_json, local.iri_report, local.watch_log]
+  full: all
+
+# .ferret/ (Ferret's helper scripts and marks in the run directory) at the end of the job:
+# never, on_failure (kept when a task failed or did not report), always. Per level unless set
+# with items: {scratch.keep: ...} or FERRET_KEEP_SCRATCH in the job's environment.
+scratch_keep: {minimal: never, standard: on_failure, full: on_failure}
+
+# Jobs with several tasks: where each task runs and logs. Change any of these in
+# $FERRET_HOME/user/config.yaml, e.g.  outputs: {tasks: {work_dir: run, log: athena.log}}
+# Each task gets <folder><N>/ in the script's working directory, with:
+#   <log>       the script's stdout and stderr (also in the job's output, each line with its task)
+#   <work_dir>/ where the script runs (tasks.dir=own), with links to the files of the working
+#               directory at the start, except `no_links`. A script written for one copy, like an
+#               ATLAS test, otherwise has its copies overwrite each other's files (Perlmutter
+#               2026-12-01: "Text file busy", lost logs). Empty: the script runs in <folder><N>/.
+# dir: own, or shared (the script runs in the working directory; it picks its own paths from
+# $FERRET_TASK; the folder then holds only the log). Per job: --output tasks.dir=shared.
+# A single task always runs in the working directory, its output as it is.
+tasks:
+  dir: own
+  folder: task_
+  work_dir: work
+  log: script.log
+  no_links: [executable_batch, "ferret_*", "globusiri_*", ".globusiri_*", cvmfsexec_logs,
+             cvmfs_mount_debug.*, "*_stdout.txt", "*_stderr.txt"]
+
+# Every item: where it is written and what it holds (what `ferret config outputs` prints).
+catalog:
+  log.stamp:        {where: facility, what: "each line of the job's output starts with a UTC time and the task (ferret_label.pl input)"}
+  log.ferret:       {where: facility, what: "Ferret's own lines on stderr: banner, run directory, start, exit code, packing (ERROR lines always)"}
+  log.mount_debug:  {where: facility, what: "when /cvmfs fails to mount (Crux): cvmfsexec_logs/, context.txt, a bash -x try, CVMFS server checks"}
+  scratch.keep:     {where: facility, what: "keep .ferret/ at the end: never | on_failure | always"}
+  tasks.dir:        {where: facility, what: "several tasks: own (each runs in task_<N>/work/, with links to the starting files) | shared (all in the working directory); each logs to task_<N>/script.log (tasks: in outputs.yaml)"}
+  results:          {where: facility, what: "results.tgz: the files the job wrote, with results_manifest.txt (limits: --results-*)"}
+  record.scheduler: {where: facility, what: "job record: the scheduler's view at job start (scontrol / qstat -f) and its variables"}
+  record.env:       {where: facility, what: "job record: the whole environment at job start, secrets masked"}
+  record.nodes:     {where: facility, what: "job record: per node lscpu, meminfo, numactl, OS, kernel, load, df, Lustre stripe, memory cgroups"}
+  record.software:  {where: facility, what: "job record: module list, launcher version, image size and date"}
+  record.container: {where: facility, what: "job record: how the script was run (none / apptainer / cvmfsexec / ALRB) and the image"}
+  record.storage:   {where: facility, what: "job record: files and bytes of the run directory at start and end, quotas"}
+  record.timeline:  {where: facility, what: "job record: script start and end times, exit code"}
+  record.usage:     {where: facility, what: "job record: per task, CPU time used (user, system), peak memory of its largest process, blocks read and written (needs python3 on the node)"}
+  local.unpack:     {where: here, what: "results.tgz unpacked into $FERRET_RESULTS_DIR/<run>/files/"}
+  local.run_json:   {where: here, what: "$FERRET_RESULTS_DIR/<run>/run.json: site, request, scheduler, results, record"}
+  local.iri_report: {where: here, what: "iri_job_report.json in GlobusIRI's run directory (run.json's scheduler section)"}
+  local.watch_log:  {where: here, what: "a log file for every watch ($FERRET_HOME/logs/watch/); --silent always writes it"}

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ferret-hpc"
+version = "0.4.0"
+description = "Ferret: site discovery, job adoption, submission, monitoring and job records on HPC through GlobusIRI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=5.4", "Jinja2>=3.1"]
+
+[project.urls]
+Repository = "https://github.com/radicaleid/ferret"
+
+[project.optional-dependencies]
+iri = ["globusiri"]            # submission, monitoring, tokens (everything that talks to a facility)
+test = ["pytest>=7"]           # for pip users; uv users get pytest from the dev group below
+
+[dependency-groups]
+dev = ["pytest>=7"]            # `uv sync` installs it by default
+
+[tool.uv.sources]
+# GlobusIRI is not on PyPI: uv takes it from its repository (pip users install it first, see README "Install").
+globusiri = { git = "https://github.com/wguanicedew/GlobusIRI", branch = "main" }
+
+[project.scripts]
+ferret = "ferret.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ferret"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

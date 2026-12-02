@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Fake PBS Pro `qstat -fx [-F json] JOBID`: times from $FAKE_PBS_STIME (epoch), UTC (TZ=UTC0)."""
+import json, os, sys, time
+args = sys.argv[1:]
+if "-Qf" in args:      # queues (discovery)
+    Q = {"debug": {"queue_type": "Execution", "enabled": "True", "started": "True", "total_jobs": 3,
+                   "resources_max": {"walltime": "02:00:00", "nodect": 4}, "resources_min": {"nodect": 1},
+                   "max_run": "[u:PBS_GENERIC=1]", "max_queued": "[u:PBS_GENERIC=1]"},
+         "workq": {"queue_type": "Execution", "enabled": "True", "started": "True", "total_jobs": 40,
+                   "resources_max": {"walltime": "24:00:00", "nodect": 184}, "resources_min": {"nodect": 1},
+                   "max_run": "[o:PBS_ALL=10]"}}
+    if "json" in args:
+        print(json.dumps({"pbs_version": "2024.1.1", "Queue": Q}))
+    else:
+        for n, q in Q.items():
+            print("Queue: " + n)
+            for k, v in q.items():
+                for sk, sv in (v.items() if isinstance(v, dict) else [(None, v)]):
+                    print(f"    {k}.{sk} = {sv}" if sk else f"    {k} = {sv}")
+    sys.exit(0)
+if "-Bf" in args:
+    print(json.dumps({"Server": {"crux-pbs-01": {"default_queue": "workq-route", "server_state": "Active",
+                                                  "pbs_version": "2024.1.1"}}}))
+    sys.exit(0)
+if "-u" in args:
+    print("crux-pbs-01:\nJob ID  Username Queue Jobname\n1.crux auser debug crux-hello")
+    sys.exit(0)
+jid = args[-1]
+st = float(os.environ.get("FAKE_PBS_STIME", time.time() - 5))
+fmt = lambda t: time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(t))
+used = max(0, int(time.time() - st))
+job = {"Job_Name": "crux-hello", "Job_Owner": "auser@crux-login-01", "job_state": "R", "queue": "debug",
+       "server": "crux-pbs-01", "Account_Name": "MyProject", "project": "MyProject",
+       "ctime": fmt(st - 330), "qtime": fmt(st - 329), "etime": fmt(st - 329), "stime": fmt(st), "mtime": fmt(st + 1),
+       "exec_host": "x1000c0s0b0n0/0*256", "exec_vnode": "(x1000c0s0b0n0:ncpus=256)", "session_id": 4242,
+       "run_count": 1, "comment": "Job run at " + fmt(st) + " on (x1000c0s0b0n0:ncpus=256)",
+       "Resource_List": {"walltime": "00:20:00", "nodect": 1, "select": "1:system=crux", "place": "scatter",
+                         "filesystems": "home:eagle", "ncpus": 256},
+       "resources_used": {"walltime": "%02d:%02d:%02d" % (used // 3600, used // 60 % 60, used % 60),
+                          "cput": "00:00:03", "mem": "204800kb", "ncpus": 256, "cpupercent": 12}}
+if "-F" in args and "json" in args:
+    print(json.dumps({"timestamp": int(time.time()), "pbs_version": "2024.1.1", "pbs_server": "crux-pbs-01",
+                      "Jobs": {jid: job}}, indent=4))
+else:
+    print("Job Id: " + jid)
+    for k, v in job.items():
+        if isinstance(v, dict):
+            for sk, sv in v.items():
+                print(f"    {k}.{sk} = {sv}")
+        else:
+            print(f"    {k} = {v}")

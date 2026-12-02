@@ -1,0 +1,176 @@
+# Site profile: ALCF Crux (HPE Cray EX, CPU-only, PBS Pro)
+# Hardware/queue facts from docs.alcf.anl.gov/crux (checked 2026-11). Your project's own paths (the
+# image, cvmfsexec) are not shipped: see required_settings below.
+name: ALCF_CRUX
+facility: alcf
+globusiri_site: ALCF_CRUX          # key in GlobusIRI sites.yaml
+
+node:
+  sockets: 2
+  cores: 128                       # 2 x AMD EPYC 7742 (Rome), 64 cores each
+  smt: 2                           # 256 hardware threads
+  memory_gb: 256                   # DDR4, 128 GB per socket
+  numa_domains: 8                  # NPS4: 4 domains x 16 cores per socket
+
+default_queue: debug               # the queue for jobs that name none (plain scripts, discovery); was written into Ferret's code
+
+queues:                            # verify live limits with: qstat -Qf <queue>
+  debug:       {min_nodes: 1, max_nodes: 4,   max_walltime_min: 120,  max_running_user: 1, max_queued_user: 1,
+                notes: "1 running + 1 queued per user"}
+  workq-route: {min_nodes: 1, max_nodes: 176, max_walltime_min: 1440,
+                notes: "routes to workq; 10 running/project"}
+  preemptable: {min_nodes: 1, max_nodes: 10,  max_walltime_min: 4320, notes: "killed without warning; add -r y"}
+  demand:      {min_nodes: 1, max_nodes: 64,  max_walltime_min: 60,   notes: "by request only"}
+default_queue: debug
+
+status:                            # facility status, checked by `ferret vet` and `ferret site status`
+  # IRI Facility Status API (resources, incidents): GlobusIRI's iri.base_url (see the top of this file)
+  # Path: /api/<version>/status, with the IRI API version GlobusIRI uses for this site
+  # (iri.api_version in its sites.yaml, else GlobusIRI's default for ALCF).
+  # api_path: /api/v2/status       # only to force a path different from GlobusIRI's
+  # Resources the jobs depend on. The compute and work-dir resources are taken by id from the
+  # GlobusIRI site config (iri.resource_id, remote.work_dir_resource_id); these name patterns
+  # (case-insensitive substrings) add others, or stand in when that config is missing.
+  resources: [crux, eagle]
+  lookahead_h: 72                  # planned incidents (maintenance) shown this far ahead
+  timeout_s: 15
+  # `ferret site status --wait`: check until the jobs' resources are usable again
+  wait_poll_s: 300                 # between checks when the end of the outage is not known
+  wait_max_poll_s: 1800            # longest gap between checks, even when the end is known
+  wait_grace_s: 120                # check this long after an announced end
+  wait_timeout_h: 24               # give up after this long
+
+# ---- from GlobusIRI only (site.SHARED_KEYS) --------------------------------------------------------
+# GlobusIRI's sites.yaml is the one place for settings GlobusIRI also uses, so Ferret, HPC_benchmark
+# and GlobusIRI agree. This profile relies on these, under sites.ALCF_CRUX there:
+#   job_defaults.project: <your ALCF project>
+#   job_defaults.custom_attributes: {filesystems: "home:eagle", place: scatter}
+#   remote.work_dir: /lus/eagle/projects/<project>/<you>/IRI_workdir/jobs
+#   iri.base_url: https://api.alcf.anl.gov          (facility status: `ferret vet`, `site status`)
+# Set here, they would be ignored with a warning; a job is refused when job_defaults.project is missing.
+
+scheduler: pbs                     # pbs | slurm: which job variables, tools and parsers the job uses
+batch:                             # what the GlobusIRI job file asks the scheduler for
+  system: crux
+  # How the IRI starts the job script: "once" = on the first node only (Crux PBS); Ferret's batch
+  # script then starts one leader per node itself (software.launch_nodes). "per_node" = the IRI
+  # runs one copy per process (NERSC: srun); Ferret asks it for one per node. Either way each node
+  # leader starts its node's tasks, and task 0 packs the record and results.
+  script_runs: once
+  queue_order: [debug, workq-route]   # the first queue whose node and walltime limits fit is used
+  resources: {}                    # Ferret's layout defaults (n_cpu_per_node, n_task_per_node)
+
+storage:
+  project_root: null               # your project's folder on Eagle (the record's quota and lfs df); optional
+  filesystem: eagle (Lustre, ClusterStor E1000)
+  # Planning guards only; set to your project's real quota (`myquota` / `myprojectquotas`).
+  quota_tb: 1.0
+  inode_quota: 1000000
+
+network:
+  proxy: http://proxy.alcf.anl.gov:3128   # compute nodes reach the internet only via proxy
+  # Where http(s)_proxy/ftp_proxy are exported:
+  #   host    - on the host before apptainer/cvmfsexec, and in the payload (default). The working
+  #             testjob gets them from ~/.bash_profile through #!/bin/bash -l; the GlobusIRI check
+  #             job 380180 showed the mount fails (code 16) in that login env once they are removed
+  #   payload - only inside the container, after CVMFS is mounted
+  #   none    - never (Frontier still uses the proxyurl in frontier_server)
+  proxy_env: host
+  # The variables set to `proxy`, for every job and every task, on the host (before cvmfsexec, and
+  # again after the host modules, which drop the lower-case ones: 2026-12-01, job 382168) and
+  # inside the container (each task, and again after the --setup lines, before the script).
+  proxy_vars: [HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, ftp_proxy]
+  # Frontier via the ALCF proxy, as in test_submitter wrapper-wrapper-3.sh (ALCF branch)
+  frontier_server: "(serverurl=http://v4fa.cern.ch/atlr)(serverurl=http://v4fb.cern.ch/atlr)(proxyurl=http://proxy.alcf.anl.gov:3128)"
+
+# ---- your project's own paths ----------------------------------------------------------------------
+# A shipped profile cannot know them. Set them in user/config.yaml (`ferret config show sites/crux`
+# shows the result); `ferret vet` names any that are missing, and a job in a container is refused
+# until they are set. A job with --container none needs none of them.
+#   sites:
+#     crux:
+#       software:
+#         image: /lus/eagle/projects/<project>/<path>/atlas-grid-almalinux9.sif
+#         cvmfsexec_exe: /lus/eagle/projects/<project>/<path>/cvmfsexec_4.51_el9
+#       storage: {project_root: /lus/eagle/projects/<project>}      # optional
+required_settings:
+  software.image: the ATLAS el9 image (.sif) the jobs run in; /cvmfs is mounted inside it
+  software.cvmfsexec_exe: the self-extracting cvmfsexec that mounts /cvmfs (named like software.cvmfsexec_name)
+
+# environment presets for adopted jobs (configs/presets/<name>.yaml); --preset / FERRET_PRESETS override
+default_presets: [atlas]
+
+software:
+  container_aliases:                # --container el9 here: /cvmfs exists only inside this image
+    el9: "{site.software.image}"
+  # Path proven by test_submitter (ALCF branch of wrapper-wrapper-3.sh):
+  #   host: module use /soft/modulefiles; module load spack-pe-base apptainer
+  #   copy the self-extracting cvmfsexec to JOBTMP=<cache>/<PBS_JOBID>/<slot>
+  #   apptainer exec -B /home -B /tmp -B /lus/eagle <el9.sif> mount_cvmfs.sh JOBTMP cvmfsexec_4.51_el9 <script>
+  #   <script> runs inside el9 with /cvmfs mounted: ALRB, asetup, transform
+  # apptainer on the host: recipes are tried in order until `apptainer` is on PATH, then a
+  # login shell (bash -l) as the last resort. Job 380180: the testjob's own lines (use
+  # /soft/spack/base/0.6.2/...; load apptainer) find no apptainer module; in the testjob,
+  # apptainer 1.4.0 comes from ~/.bash_profile (ml use /soft/modulefiles; ml spack-pe-base; ml apptainer).
+  host_module_sets:
+    - ["use /soft/modulefiles", "load spack-pe-base", "load apptainer"]          # = ~/.bash_profile
+    - ["use /soft/spack/base/0.6.2/install/modulefiles/Core", "load apptainer"]   # testjob's lines
+  image: null                      # your ATLAS el9 image (.sif) on Eagle: a required setting (below)
+  # How /cvmfs is mounted: "ferret" = Ferret writes mount_cvmfs.<node>.sh in .ferret/ with the lines
+  # of the usatlas mount_cvmfs.sh and runs it inside the image: cvmfsexec_exe is copied into the work
+  # area as `cvmfsexec` and run directly (it unpacks itself), with mount_env, cvmfs_server_url and
+  # cvmfs_repos:
+  #     CVMFS_SERVER_URL='<cvmfs_server_url>'
+  #     export CVMFS_REPOS="<cvmfs_repos>"
+  #     $jobtmp/cvmfsexec $CVMFS_REPOS -- <the payload>
+  # Or the path of a site script, run as <script> <work area> <cvmfsexec_name> <command>.
+  mount_cvmfs: ferret
+  # mount_cvmfs: /lus/eagle/projects/<project>/<path>/mount_cvmfs.sh
+  cvmfs_server_url: "http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@"
+  cvmfs_repos: [config-osg.opensciencegrid.org, atlas.cern.ch, atlas-condb.cern.ch, atlas-nightlies.cern.ch,
+                sft.cern.ch, sft-nightlies.cern.ch, unpacked.cern.ch]
+  # Variables the mount (and the job inside it) gets ({NAME: value}); the mount needs none
+  mount_env: {}
+  cvmfsexec_exe: null              # your self-extracting cvmfsexec on Eagle: a required setting (below)
+  cvmfsexec_name: cvmfsexec_4.51_el9
+  # cvmfsexec's work area and cache: <parent of GlobusIRI's remote.work_dir>/cvmfsexec_cache, beside the
+  # job directories (remote.work_dir .../IRI_workdir/jobs -> .../IRI_workdir/cvmfsexec_cache), so each
+  # person's runs and caches stay in their own area. cvmfs_cache is used only without GlobusIRI's
+  # site config, or with cvmfs_cache_follow_globusiri: false.
+  cvmfs_cache_follow_globusiri: true
+  cvmfs_cache: null                # without GlobusIRI's config: /tmp/ferret_cvmfsexec unless set
+  # Code-16 mount failure solved (GlobusIRI check 380181): cvmfsexec ("auto;DIRECT") needs the
+  # proxy variables on the host; with them the 7 repos mount in ~20 s from the IRI environment.
+  # cvmfs_mount_retries: tried only after a mount that never started the script (cost nothing when
+  #   the first mount works): login = from bash -l, clean_proxy = empty environment + proxies,
+  #   clean_debug = clean_proxy with mount_cvmfs.sh traced into cvmfs_mount_debug.<rank>.log.
+  #   After the first failure the job also checks cvmfs_probe_urls through the proxy and keeps
+  #   cvmfsexec's logs (cvmfsexec_logs/ in results.tgz).
+  cvmfs_mount_retries: [login, clean_proxy, clean_debug]
+  cvmfs_probe: /cvmfs/atlas.cern.ch/repo   # if present on the host, skip cvmfsexec (still enter el9)
+  container_binds: [/home, /tmp, /lus/eagle]
+  # The tasks' TMPDIR when the job's is not usable inside the container (PALS points TMPDIR at
+  # /var/run/palsd/<id>/tmp; 2026-11-30, job 382015). Node-local; one folder per task under it.
+  tmpdir: "/tmp/ferret-${USER:-$(id -un)}"
+  # The job's memory cgroup on each node (cgroup v2): PBS puts the job under /jobs/<job number>
+  # (2026-11-30, job 382015: memory.max 232 GB). Checked from each node; the record says whether
+  # the tasks run in it (copies started by PALS itself ran in /system.slice/palsd.service).
+  job_cgroup: "/sys/fs/cgroup/jobs/${PBS_JOBID%%.*}"
+  cvmfs_probe_urls:                # checked from each node after a failed mount (through the proxy)
+    - http://s1cern-cvmfs.openhtc.io/cvmfs/atlas.cern.ch/.cvmfspublished
+    - http://s1fnal-cvmfs.openhtc.io:8080/cvmfs/atlas.cern.ch/.cvmfspublished
+    - http://s1osggoc-cvmfs.openhtc.io/cvmfs/config-osg.opensciencegrid.org/.cvmfspublished
+  atlas_local_root_base: /cvmfs/atlas.cern.ch/repo/ATLASLocalRootBase   # inside the container
+  launcher: mpiexec                # Cray PALS
+  # Several nodes (n_node > 1): the IRI runs the batch script once, on the first node, so it starts
+  # one node leader per node with this command; each leader finds its node number in PALS_RANKID,
+  # enters the container once and starts the node's n_task_per_node tasks inside it (job format 22).
+  # Bash words; $FERRET_N_NODE is filled in by the job. No --label: the task starter prefixes each
+  # line with its task, and PALS's label merged lines of different tasks (2026-11-30, job 382015).
+  launch_nodes: 'mpiexec -n "$FERRET_N_NODE" --ppn 1'
+  # Where the launcher is when it is not on the job's PATH (2026-11-28, job 381545: "mpiexec: command
+  # not found"): folders (wildcards allowed; the first that has it wins), then module command sets.
+  launch_paths: [/opt/cray/pals/default/bin, /opt/cray/pals/*/bin]
+  launch_module_sets:
+    - [load cray-pals]
+

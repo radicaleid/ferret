@@ -1,0 +1,13 @@
+# What the tests use as GlobusIRI's sites.yaml: the settings Ferret takes only from GlobusIRI
+# (site.SHARED_KEYS), with the values the site profiles carried before they moved here.
+sites:
+  ALCF_CRUX:
+    job_defaults:
+      project: MyProject
+      custom_attributes: {filesystems: "home:eagle", place: scatter}
+    remote: {work_dir: /lus/eagle/projects/MyProject/shared/ferret_runs}
+    iri: {base_url: https://api.alcf.anl.gov}
+  NERSC_Perlmutter:
+    job_defaults: {project: m0000, constraint: cpu}
+    remote: {work_dir: /pscratch/sd/u/user/ferret_runs}
+    iri: {base_url: https://api.iri.nersc.gov}

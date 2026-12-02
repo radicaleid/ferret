@@ -1,0 +1,19 @@
+# Resource names: Ferret's (what you type in --set, the site profiles and user/config.yaml, and what
+# `adopt show` and run.json print) and what each becomes in GlobusIRI's job file, Slurm and PBS.
+# GlobusIRI's own sites.yaml keeps GlobusIRI's names (job_defaults.n_core_per_node, ...).
+names:
+  n_node:          {globusiri: n_node,             slurm: "--nodes, -N",             pbs: "select=<N>"}
+  n_task_per_node: {globusiri: n_process_per_node, slurm: "--ntasks-per-node",       pbs: "mpiprocs"}
+  n_cpu_per_node:  {globusiri: n_core_per_node,    slurm: "--cpus-per-task x tasks", pbs: "ncpus"}
+  # GlobusIRI has no CPUs-per-task: Ferret asks for n_cpu_per_node = n_task_per_node x n_cpu_per_task
+  # (unless n_cpu_per_node is given too) and tells the job (FERRET_CPUS_PER_TASK) for CPU binding.
+  n_cpu_per_task:  {globusiri: null,               slurm: "--cpus-per-task, -c",     pbs: "ncpus / mpiprocs"}
+  walltime:        {globusiri: duration,           slurm: "--time, -t",              pbs: "walltime"}
+  queue:           {globusiri: queue,              slurm: "--qos, -q",               pbs: "-q"}
+  project:         {globusiri: project,            slurm: "--account, -A",           pbs: "-A"}
+
+# Ferret's names before 0.4.0, still read (with a warning) until 0.5.0.
+retired:
+  n_process_per_node: n_task_per_node
+  n_core_per_node: n_cpu_per_node
+  duration: walltime

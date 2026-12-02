@@ -1,0 +1,284 @@
+# ferret job-record collectors  |  run: {{ run_name }}  |  site: {{ site.get('name', site.get('profile')) }}
+# Sourced by job scripts (ferret --record, the discovery job, other projects' runtimes). Everything
+# lands in jobinfo/ under Ferret's scratch directory ($FERRET_SCRATCH, default $FERRET_RUN_DIR/.ferret),
+# and `ferret_record end` packs it into $FERRET_RUN_DIR/jobrecord.tgz and removes the loose files
+# (a large scan would otherwise leave dozens of small files per job on the shared file system):
+# One file per collection point, each made of sections ("=== <name> ===" then the output), so a
+# record is about one file per node plus a handful, however many commands it runs:
+#   timeline/<scope>.tsv   epoch_s(ms) <TAB> host <TAB> event <TAB> detail
+#   {{ sched.info_dir }}.txt    scheduler view at start ({% if site.scheduler == 'slurm' %}scontrol show job{% else %}qstat -fx{% endif %}), its variables, node list
+#   nodes/<host>.txt       lscpu, meminfo, numactl, os-release, uname, nproc, loadavg, df, Lustre stripe, cgroup,
+#                          apptainer (one file per node)
+#   host.txt               module list, launcher version, image size/mtime (first node); container.txt
+#                          and container_inside.txt: the runtime ferret adopt used (its batch script)
+#   storage.txt            files and bytes of the run dir (Ferret's .ferret/ apart) and of
+#                          $FERRET_RECORD_SUBDIRS, quotas, at start and end
+#   env_full.txt           the whole environment at start, secrets masked
+#   discovery/             discovery jobs only: queues, server, nodes, user's jobs, allocation, quotas,
+#                          Lustre usage, CPU frequency settings, modules, environment
+# Every helper is best effort: a missing tool is noted, never fatal.
+FERRET_INFO_DIR="${FERRET_SCRATCH:-${FERRET_RUN_DIR:?FERRET_RUN_DIR not set}/.ferret}/jobinfo"
+mkdir -p "$FERRET_INFO_DIR/timeline" 2>/dev/null
+
+sect() {   # sect <file> <name>: stdin -> a section of $FERRET_INFO_DIR/<file>.txt (nothing if empty)
+    local f="$FERRET_INFO_DIR/$1.txt" body
+    body="$(cat)"
+    [ -n "$body" ] || return 0
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    printf '=== %s ===\n%s\n' "$2" "$body" >> "$f" 2>/dev/null || true
+}
+
+tl() {   # tl <scope> <event> [detail...]
+    local scope=$1 ev=$2; shift 2
+    printf '%s\t%s\t%s\t%s\n' "$(date -u +%s.%3N)" "$(hostname -s)" "$ev" "$*" \
+        >> "$FERRET_INFO_DIR/timeline/$scope.tsv" 2>/dev/null || true
+}
+
+collect_env() {   # collect_env: the whole environment the job inherited, secrets masked (record.env)
+    env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSW|KEY|COOKIE|CRED|AUTH)[^=]*)=.*/\1=***masked***/I' \
+        > "$FERRET_INFO_DIR/env_full.txt"
+}
+
+collect_sched() {   # collect_sched start: scheduler view of this job at start (TZ=UTC0 -> UTC times),
+    # as sections of {{ sched.info_dir }}.txt. The view at the end is the IRI job report's (run.json `scheduler`).
+    local tag=$1 f={{ sched.info_dir }} out
+{% if site.scheduler == 'slurm' %}
+    if [ "$tag" = start ]; then
+        env | grep -E '^({{ sched.env_prefix }})=' | sort | sect $f env.txt
+        { command -v scontrol >/dev/null && scontrol show hostnames "${SLURM_JOB_NODELIST:-}"; } 2>/dev/null | sect $f nodelist.txt
+    fi
+    if [ -z "${SLURM_JOB_ID:-}" ]; then echo "no SLURM_JOB_ID" | sect $f "scontrol_$tag.err"; return 0; fi
+    if command -v scontrol >/dev/null 2>&1; then
+        if out=$(TZ=UTC0 scontrol show job -o "$SLURM_JOB_ID" 2>/tmp/ferret_scontrol.$$); then
+            printf '%s\n' "$out" | sect $f "scontrol_$tag.txt"
+        fi
+        sect $f "scontrol_$tag.err" < /tmp/ferret_scontrol.$$; rm -f /tmp/ferret_scontrol.$$
+    else
+        echo "scontrol not found on $(hostname -s)" | sect $f "scontrol_$tag.err"
+    fi
+{% else %}
+    local q
+    if [ "$tag" = start ]; then
+        env | grep -E '^(PBS_[A-Z_]+|PALS_[A-Z_]+|NCPUS|OMP_NUM_THREADS)=' | grep -v '^PBS_O_PATH=' | sort | sect $f env.txt
+        if [ -n "${PBS_NODEFILE:-}" ] && [ -f "$PBS_NODEFILE" ]; then
+            sect $f nodefile.txt < "$PBS_NODEFILE"
+            stat -c %Y "$PBS_NODEFILE" | sect $f nodefile_mtime.txt      # written by PBS at job start
+        fi
+    fi
+    if [ -z "${PBS_JOBID:-}" ]; then echo "no PBS_JOBID" | sect $f "qstat_$tag.err"; return 0; fi
+    q=$(command -v qstat 2>/dev/null || { [ -x /opt/pbs/bin/qstat ] && echo /opt/pbs/bin/qstat; })
+    if [ -z "$q" ]; then echo "qstat not found on $(hostname -s)" | sect $f "qstat_$tag.err"; return 0; fi
+    if out=$(TZ=UTC0 "$q" -fx -F json "$PBS_JOBID" 2>/tmp/ferret_qstat.$$); then
+        printf '%s\n' "$out" | sect $f "qstat_$tag.json"
+    elif out=$(TZ=UTC0 "$q" -fx "$PBS_JOBID" 2>>/tmp/ferret_qstat.$$); then
+        printf '%s\n' "$out" | sect $f "qstat_$tag.txt"
+    fi
+    sect $f "qstat_$tag.err" < /tmp/ferret_qstat.$$; rm -f /tmp/ferret_qstat.$$
+{% endif %}
+}
+
+apptainer_on_path() {   # what the node offers before any module or ALRB: often nothing (see host/container.txt)
+    local exe
+    exe="$(command -v apptainer || command -v singularity)" || {
+        echo "no apptainer on the PATH at job start (a job script may still load one; ferret adopt writes"
+        echo "the runtime it used to host/container.txt)"; return 0; }
+    echo "$exe"; "$exe" --version
+}
+
+collect_host() {   # collect_host: rank 0 at job start, host side (sections of host.txt)
+    { type module >/dev/null 2>&1 && module -t list 2>&1; } 2>&1 | sect host modules.txt
+{% if site.software.get('launcher') %}
+    { command -v {{ site.software.launcher }} && {{ site.software.launcher }} --version; } 2>&1 | sect host launcher.txt
+{% endif %}
+    apptainer_on_path 2>&1 | sect host apptainer.txt
+{% if site.software.get('image') or site.software.get('cvmfsexec_exe') %}
+    {
+{% if site.software.get('image') %}
+        stat -c 'image %n size=%s mtime=%Y' "{{ site.software.image }}" 2>&1
+{% endif %}
+{% if site.software.get('cvmfsexec_exe') %}
+        stat -c 'cvmfsexec %n size=%s mtime=%Y' "{{ site.software.cvmfsexec_exe }}" 2>&1
+{% endif %}
+    } | sect host image.txt
+{% endif %}
+}
+
+collect_node() {   # collect_node: first task of each node at start, host side (nodes/<host>.txt)
+    local f="nodes/$(hostname -s)"
+    { lscpu -J 2>/dev/null; } | sect "$f" lscpu.json
+    [ -s "$FERRET_INFO_DIR/$f.txt" ] || lscpu 2>&1 | sect "$f" lscpu.txt
+    sect "$f" meminfo.txt < /proc/meminfo 2>/dev/null
+    { numactl -H 2>/dev/null || cat /sys/devices/system/node/online; } 2>&1 | sect "$f" numactl.txt
+    uname -a | sect "$f" uname.txt
+    cat /etc/os-release 2>/dev/null | sect "$f" os-release.txt
+    nproc --all | sect "$f" nproc.txt
+    sect "$f" loadavg_start.txt < /proc/loadavg
+    df -P "$FERRET_RUN_DIR" 2>&1 | sect "$f" df_rundir.txt
+    { command -v lfs >/dev/null && lfs getstripe -d "$FERRET_RUN_DIR"; } 2>&1 | sect "$f" lfs_getstripe.txt
+    apptainer_on_path 2>&1 | sect "$f" apptainer.txt
+    cgroup_memory 2>&1 | sect "$f" cgroup.txt
+}
+
+# Memory cgroups the job runs in, for the planned memory sampler (job format 21; a probe first):
+#   fs_type      cgroup2fs: cgroup v2 (one tree); tmpfs: cgroup v1 (a tree per controller)
+#   self         /proc/self/cgroup, the task's own cgroups (Slurm: .../job_N/step_M/task_K)
+#   --- <dir>    the task's memory cgroup, then each parent up to the root, with every memory file
+#                that exists (v2: memory.current/.max/.peak/.events; v1: memory.usage_in_bytes,
+#                .limit_in_bytes, .max_usage_in_bytes, .oom_control): the job's limit is usually set
+#                on an ancestor, not on the task's own cgroup
+CGROUP_MEMORY_FILES="memory.current memory.max memory.peak memory.events memory.usage_in_bytes \
+memory.limit_in_bytes memory.max_usage_in_bytes memory.oom_control"
+cgroup_memory() {
+    local root=/sys/fs/cgroup path d f
+    echo "fs_type $(stat -fc %T "$root" 2>/dev/null)"
+    echo "kernel $(uname -r)"
+    sed 's/^/self /' /proc/self/cgroup 2>/dev/null
+    path=$(awk -F: '$2 ~ /(^|,)memory(,|$)/ {print $3; exit}' /proc/self/cgroup 2>/dev/null)   # v1
+    if [ -n "$path" ] && [ -d "$root/memory" ]; then
+        root="$root/memory"
+    else
+        path=$(awk -F: '$1 == "0" && $2 == "" {print $3; exit}' /proc/self/cgroup 2>/dev/null)  # v2
+    fi
+    d="$root${path%/}"
+    while [ -d "$d" ]; do
+        echo "--- $d"
+        for f in $CGROUP_MEMORY_FILES; do
+            [ -r "$d/$f" ] && printf '%s %s\n' "$f" "$(tr '\n' ' ' < "$d/$f" 2>/dev/null)"
+        done
+        [ "$d" = "$root" ] && break
+        d=$(dirname "$d")
+    done
+}
+
+_t() { timeout "${FERRET_DISCOVERY_TIMEOUT:-60}" "$@"; }   # bounded helper for site tools
+
+count_tree() {   # count_tree <dir> [<skip>] -> "files=N dirs=N links=N bytes=N" (one filesystem, no fuse
+                 # mounts); <skip>: a folder inside <dir> left out of the count
+    [ -d "$1" ] || { echo "files=0 dirs=0 links=0 bytes=0 missing=1"; return; }
+    _t find "$1" -xdev ${2:+-path "$2" -prune -o} -printf '%y %s\n' 2>/dev/null |
+        awk '{n[$1]++; if ($1 == "f") b += $2} END {printf "files=%d dirs=%d links=%d bytes=%d\n", n["f"], n["d"], n["l"], b}'
+}
+
+lustre_quotas() {   # lustre_quotas <dir>: lfs quota for the user and the dir's project id (+ ALCF tools)
+    local dir=$1 fs pid
+    command -v lfs >/dev/null 2>&1 || { echo "# lfs not found"; return; }
+    fs=$(df -P "$dir" 2>/dev/null | awk 'NR == 2 {print $6}')
+    echo "# filesystem $fs for $dir"
+    echo "## lfs quota -u ${USER:-$(id -un)}"; _t lfs quota -u "${USER:-$(id -un)}" "$fs" 2>&1
+    pid=$(_t lfs project -d "$dir" 2>/dev/null | awk '{print $1}')
+    if [ -n "$pid" ] && [ "$pid" != 0 ]; then echo "## lfs quota -p $pid"; _t lfs quota -p "$pid" "$fs" 2>&1; fi
+    echo "## lfs quota -g $(id -gn)"; _t lfs quota -g "$(id -gn)" "$fs" 2>&1
+}
+
+collect_storage() {   # collect_storage <start|end>: inode/byte usage of this job + quotas (storage.txt)
+    local tag=$1 i
+    {
+        # the job's own (its inputs, its files, GlobusIRI's); Ferret's scratch folder (helper scripts,
+        # marks, this record itself; removed at the end of the job) is counted on its own line
+        local scratch="${FERRET_SCRATCH:-$FERRET_RUN_DIR/.ferret}"
+        echo "run_dir $(count_tree "$FERRET_RUN_DIR" "$scratch")"
+        echo "ferret_scratch $(count_tree "$scratch")"
+        for i in $FERRET_RUN_DIR/${FERRET_RECORD_SUBDIRS:-.ferret_no_subdirs}; do [ -d "$i" ] && echo "$(basename "$i") $(count_tree "$i")"; done
+{% if site.software.get('cvmfs_cache') %}
+        echo "cvmfs_cache $(count_tree "{{ site.software.cvmfs_cache }}/${FERRET_JOB_TAG:-none}")"
+{% endif %}
+        echo "df_inodes $(df -Pi "$FERRET_RUN_DIR" 2>/dev/null | awk 'NR == 2 {print "inodes="$2" iused="$3" ifree="$4}')"
+    } 2>&1 | sect storage "usage_$tag.txt"
+    lustre_quotas "{{ project_root }}" 2>&1 | sect storage "quota_$tag.txt"
+}
+
+collect_discovery() {   # collect_discovery: site facts for planning (discovery jobs, host side)
+    local d="$FERRET_INFO_DIR/discovery" q acct="{{ site.batch.get('account') or '' }}" me="${USER:-$(id -un)}"
+    mkdir -p "$d"
+{% if site.scheduler == 'slurm' %}
+    # QOS limits (MaxWall, per-user running/submitted jobs, nodes), partitions, nodes, my jobs, my associations
+    _t sacctmgr -nP show qos format=Name,MaxWall,MaxJobsPU,MaxSubmitPU,MaxTRESPU,MaxTRES,MinTRES,Priority > "$d/qos.txt" 2> "$d/queues.err"
+    _t scontrol show partition -o > "$d/partitions.txt" 2>&1
+    _t sinfo -h -o '%P|%a|%l|%D|%T' > "$d/sinfo.txt" 2>&1
+    { _t sinfo -N -h -o '%N|%T|%c|%m|%f' 2>&1; } | gzip -c > "$d/sinfo_nodes.gz"
+    _t squeue -u "$me" > "$d/user_jobs.txt" 2>&1
+    _t sacctmgr -nP show assoc user="$me" format=Account,Partition,QOS,DefaultQOS > "$d/associations.txt" 2>&1
+    { for t in showquota myquota; do command -v $t >/dev/null 2>&1 && { echo "## $t"; _t $t 2>&1; }; done; } > "$d/site_quota.txt"
+{% else %}
+    q=$(command -v qstat 2>/dev/null || echo /opt/pbs/bin/qstat)
+    _t "$q" -Qf -F json > "$d/queues.json" 2> "$d/queues.err" || { rm -f "$d/queues.json"; _t "$q" -Qf > "$d/queues.txt" 2>&1; }
+    _t "$q" -Bf -F json > "$d/server.json" 2>/dev/null || { rm -f "$d/server.json"; _t "$q" -Bf > "$d/server.txt" 2>&1; }
+    _t "$q" -u "${USER:-$(id -un)}" > "$d/user_jobs.txt" 2>&1
+    { _t pbsnodes -a -F json 2>/dev/null || _t pbsnodes -a 2>&1; } | gzip -c > "$d/pbsnodes.gz"
+    { for t in "sbank-list-allocations -p $acct" "sbank allocations -p $acct" "sbank-list-allocations"; do
+          command -v "${t%% *}" >/dev/null 2>&1 && { echo "## $t"; _t $t 2>&1; break; }; done; } > "$d/allocation.txt"
+    { for t in myprojectquotas myquota; do command -v $t >/dev/null 2>&1 && { echo "## $t"; _t $t 2>&1; }; done; } > "$d/alcf_quota.txt"
+{% endif %}
+    lustre_quotas "{{ project_root }}" > "$d/lustre_quota.txt" 2>&1
+    { command -v lfs >/dev/null && { _t lfs df -h "{{ project_root }}"; _t lfs df -i "{{ project_root }}"; }; } > "$d/lfs_df.txt" 2>&1
+    {
+        for f in scaling_governor scaling_driver cpuinfo_min_freq cpuinfo_max_freq scaling_max_freq; do
+            echo "$f=$(cat /sys/devices/system/cpu/cpu0/cpufreq/$f 2>/dev/null || echo n/a)"
+        done
+        echo "boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || echo n/a)"
+        echo "smt=$(cat /sys/devices/system/cpu/smt/active 2>/dev/null || echo n/a)"
+        echo "thp=$(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo n/a)"
+        echo "numa_balancing=$(cat /proc/sys/kernel/numa_balancing 2>/dev/null || echo n/a)"
+        echo "gpus=$(command -v nvidia-smi >/dev/null && nvidia-smi -L 2>/dev/null | wc -l || echo 0)"
+    } > "$d/cpu_settings.txt"
+    { type module >/dev/null 2>&1 && _t bash -c 'module -t avail 2>&1' | head -400; } > "$d/modules_avail.txt" 2>&1
+    ulimit -a > "$d/ulimit.txt" 2>&1
+    env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSW|KEY|COOKIE|CRED|AUTH)[^=]*)=.*/\1=***masked***/I' > "$d/env.txt"
+    [ -s "$d/queues.err" ] || rm -f "$d/queues.err"
+}
+
+# ---- ferret --record: around a job's own script -------------------------------------------
+# Only the parts the run's outputs turn on are collected (record.<part> in configs/outputs):
+#   {{ parts | join(', ') }}
+# ferret_record start            first task of each node: the node; rank 0: timeline, scheduler,
+#                                environment, host software, storage
+# ferret_record end <exit code>  rank 0: timeline (with the exit code), storage again, jobrecord.tgz
+FERRET_RECORD_RANK="${SLURM_PROCID:-${PMI_RANK:-${PALS_RANKID:-0}}}"
+FERRET_RECORD_LOCAL="${SLURM_LOCALID:-${PALS_LOCAL_RANKID:-0}}"
+ferret_record() {
+    local what=$1 rc=${2:-}
+    case "$what" in
+        start)
+{% if 'nodes' in parts %}
+            if [ "$FERRET_RECORD_LOCAL" = 0 ]; then collect_node; fi
+{% endif %}
+            if [ "$FERRET_RECORD_RANK" = 0 ]; then
+                :
+{% if 'timeline' in parts %}
+                tl job script_start "ferret --record"
+{% endif %}
+{% if 'scheduler' in parts %}
+                collect_sched start
+{% endif %}
+{% if 'env' in parts %}
+                collect_env
+{% endif %}
+{% if 'software' in parts %}
+                collect_host
+{% endif %}
+{% if 'storage' in parts %}
+                collect_storage start
+{% endif %}
+{% if 'timeline' in parts %}
+                tl job record_start_done ""     # what the collection above cost: record_start_done - script_start
+{% endif %}
+            fi ;;
+        end)
+            [ "$FERRET_RECORD_RANK" = 0 ] || return 0
+{% if 'timeline' in parts %}
+            tl job script_end "rc=$rc"
+{% endif %}
+{% if 'storage' in parts %}
+            collect_storage end
+{% endif %}
+{% if 'timeline' in parts %}
+            tl job record_end_done ""           # the end collection: record_end_done - script_end (packing not counted)
+{% endif %}
+            if tar -czf "$FERRET_RUN_DIR/jobrecord.tgz" -C "$(dirname "$FERRET_INFO_DIR")" jobinfo 2>/dev/null; then
+                rm -rf "$FERRET_INFO_DIR"            # the archive is the copy that comes back
+            else
+                echo "[ferret record] could not pack $FERRET_INFO_DIR" >&2
+            fi ;;
+    esac
+    return 0
+}

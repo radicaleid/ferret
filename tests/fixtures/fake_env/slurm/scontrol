@@ -1,0 +1,12 @@
+#!/bin/bash
+# Fake Slurm `scontrol show job -o ID` / `scontrol show hostnames` / `scontrol show partition -o`.
+# Times are UTC (the job sets TZ=UTC0); the job started at $FAKE_SLURM_START (epoch), queued 7 min before.
+case "$1 $2" in
+  "show hostnames") echo "${SLURM_JOB_NODELIST:-nid001000}" | tr ',' '\n' ;;
+  "show partition") echo "PartitionName=regular_milan_ss11 State=UP MaxTime=2-00:00:00 TotalNodes=3072" ;;
+  "show job")
+    s=${FAKE_SLURM_START:-$(date +%s)}; q=$((s - 420))
+    t() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S; }
+    echo "JobId=${SLURM_JOB_ID:-1} JobName=ferret UserId=auser(1) Account=m0000 QOS=${SLURM_JOB_QOS:-debug} JobState=RUNNING Reason=None Restarts=0 RunTime=00:01:05 TimeLimit=00:30:00 SubmitTime=$(t $q) EligibleTime=$(t $q) StartTime=$(t $s) EndTime=$(t $((s + 1800))) Partition=regular_milan_ss11 NodeList=${SLURM_JOB_NODELIST:-nid001000} NumNodes=${SLURM_JOB_NUM_NODES:-1} NumCPUs=256 Features=cpu Command=/pscratch/run dir/run.sh" ;;
+  *) exit 1 ;;
+esac

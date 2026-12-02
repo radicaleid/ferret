@@ -1,0 +1,8 @@
+#!/bin/bash
+# Fake crontab: the "installed" crontab is the file $FAKE_CRONTAB
+f=${FAKE_CRONTAB:?}
+case "$1" in
+  -l) [ -f "$f" ] && cat "$f" || { echo "no crontab for $USER" >&2; exit 1; } ;;
+  -)  cat > "$f" ;;
+  *)  exit 2 ;;
+esac

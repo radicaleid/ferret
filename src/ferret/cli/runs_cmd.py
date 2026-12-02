@@ -1,0 +1,430 @@
+"""Commands on runs: submit, status [--watch], cancel, retry, resubmit, results, runs, record, backends."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from ..exitcodes import CLI
+from ..runstates import RUN_DONE
+from ..timeutil import parse_duration, parse_iso
+from .adopt_cmd import report_submit
+from .common import is_glob, json_arg, keep_retrying_args, note
+
+RECENT_DEFAULT = "24h"          # `status --all` also lists runs that ended within this
+
+
+# ======================================================================== submit
+
+def cmd_submit(args):
+    """Submit a bundle (directory with globusiri_job.yaml) or a GlobusIRI job file."""
+    from ..submit import submit
+    res = submit(args.target, run_id=args.run_id, validate=not args.no_validate, dry_run=args.dry_run,
+                 record=args.record, allow_stale=args.allow_stale, keep_retrying=args.keep_retrying,
+                 max_attempts=args.max_attempts)
+    print(json.dumps(res, indent=2, default=str))
+    return CLI.SUBMIT_FAILED if report_submit({**res, "dry_run": args.dry_run}) else CLI.OK
+
+
+# ======================================================================== status and watch
+
+def cmd_status(args):
+    """One pass, or --watch until the runs end, for one run, several, globs or --all; grouped by site."""
+    from .. import backends
+    from ..runs import select_runs
+    backend = backends.get()
+    site_of = site_namer(backend)
+    keep = (lambda view: site_of(view) in args.site) if args.site else None
+    runs = select_runs(args.run, active=args.all)
+    if args.site:
+        runs = [r for r in runs if site_of({"run_id": r}) in args.site]
+    every_active = args.watch and args.all and not args.run      # the backend's loop over every active run
+    if not runs and not every_active:
+        note("[ferret] no runs to check" + (" (no active runs)" if args.all else "") + "; `ferret runs` lists them")
+        return CLI.FAILED
+    single = len(runs) == 1 and not args.all and not is_glob(args.run)   # one run named outright
+    if not args.watch:
+        return _status_once(args, backend, runs, single, site_of, keep)
+    return _watch(args, backend, runs, single, every_active, site_of, keep)
+
+
+def _status_once(args, backend, runs, single, site_of, keep):
+    """One backend pass: a single run's full status, else a table grouped by site."""
+    from .. import watchview
+    from ..submit import status, status_many
+    if single:
+        st = status(runs[0])
+        print(json.dumps(st, indent=2, default=str))
+        say_results(st)
+        return CLI.OK
+    views = status_many(runs)                                      # one backend pass for all of them
+    recent = ended_recently(backend, args.since, exclude=set(views), keep=keep) if args.all else {}
+    for line in watchview.sections(views, recent, site_of, args.since):
+        print(line)
+    if args.json:
+        print(json.dumps({"active": views, "ended_recently": recent}, indent=2, default=str))
+    return CLI.OK
+
+
+def _watch(args, backend, runs, single, every_active, site_of, keep):
+    """Passes until every run ends; exit 0 when all finished, else 1."""
+    from .. import watchview
+    from ..backends.base import LIST_RUNS
+    from ..monitor import watch_many
+    from ..outputs import local
+    out = watchview.Output(args.log, silent=args.silent, show_backend=args.globusiri_log,
+                           keep_log=local("local.watch_log"))
+    if args.silent:
+        note(f"[ferret] watching silently; log: {out.path}")
+    try:
+        watched = set(runs)
+        not_watched = sum(1 for r in backend.list_runs() if r.status in RUN_DONE and r.run_id not in watched) \
+            if backend.has(LIST_RUNS) else 0
+        mode = (f"{backend.name} daemon (every active run; new ones picked up)" if every_active
+                else f"{backend.name} monitor pass for {len(runs)} run(s)")
+        display = watchview.WatchDisplay(out, args.poll, mode, heartbeat=args.heartbeat, detail=args.detail,
+                                         site_of=site_of, not_watched=not_watched)
+        final = watch_many(None if every_active else runs, poll_s=args.poll, log=out.say,
+                           display=display, keep=keep)
+        display.finish()
+    finally:
+        out.close()
+    if single:
+        print(json.dumps(final.get(runs[0], {}), indent=2, default=str))
+    if args.json and not single:
+        print(json.dumps(final, indent=2, default=str))
+    all_finished = all(st.get("status") == "finished" and not st.get("stopped") for st in final.values())
+    return CLI.OK if all_finished else CLI.FAILED
+
+
+def site_namer(backend):
+    """view -> the Ferret site profile name of its run (crux, perlmutter), else the backend's site
+    name; looked up once per run."""
+    from ..site import profile_for_globusiri_site
+    cache: dict[str, str] = {}
+
+    def site_of(view: dict) -> str:
+        run_id = view.get("run_id", "")
+        if run_id in cache:
+            return cache[run_id]
+        site = view.get("site") or backend.run_state(run_id).get("site")
+        name = profile_for_globusiri_site(site) or site or "?"
+        if run_id:
+            cache[run_id] = name
+        return name
+    return site_of
+
+
+def ended_recently(backend, since: str, exclude: set[str], keep=None) -> dict[str, dict]:
+    """Views (from saved state, no pass) of runs that ended within `since` ("24h", "90m", "2d")."""
+    from datetime import datetime, timedelta, timezone
+
+    from ..backends.base import LIST_RUNS
+    if not backend.has(LIST_RUNS):
+        return {}
+    window = parse_duration(since, bare="m") or parse_duration(RECENT_DEFAULT)
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=window)
+    out = {}
+    for r in backend.list_runs():
+        if r.run_id in exclude or r.status not in RUN_DONE:
+            continue
+        state = backend.run_state(r.run_id)
+        ended = parse_iso(state.get("finished_at"))
+        if ended is None or ended < cutoff:
+            continue
+        view = {"run_id": r.run_id, "status": state.get("status"), "plugin_status": state.get("plugin_status"),
+                "site": state.get("site"), "created_at": state.get("created_at"),
+                "finished_at": state.get("finished_at"),
+                "iri_exit_code": ((state.get("steps") or {}).get("monitor") or {}).get("exit_code")}
+        if keep is None or keep(view):
+            out[r.run_id] = view
+    return out
+
+
+def say_results(st: dict) -> None:
+    """Where the job's files landed (after the JSON, for people)."""
+    from .. import results
+    if st.get("results"):
+        for line in results.describe(st["results"]):
+            note(f"[ferret] {line}")
+    elif st.get("results_error"):
+        note(f"[ferret] results.tgz could not be unpacked: {st['results_error']}")
+    if st.get("run_info"):
+        note(f"[ferret] run summary (site, request, scheduler, results, record): {st['run_info']}")
+    elif st.get("run_info_error"):
+        note(f"[ferret] run.json could not be written: {st['run_info_error']}")
+
+
+# ======================================================================== cancel, retry, resubmit
+
+def cmd_cancel(args):
+    """Cancel runs: their IRI jobs (queued or running) and transfers. Asks first when the runs come from
+    --all or a glob, unless --yes."""
+    from ..runs import run_state, select_runs
+    from ..submit import cancel
+    runs = select_runs(args.run, active=args.all)
+    going = [r for r in runs if run_state(r).get("status") not in RUN_DONE]
+    for r in sorted(set(runs) - set(going)):
+        note(f"[ferret] {r}: already over ({run_state(r).get('status')}), nothing to cancel")
+    if not going:
+        note("[ferret] no runs to cancel")
+        return CLI.FAILED
+    if (args.all or is_glob(args.run)) and not args.yes and not _confirm(going):
+        return CLI.USAGE
+    rc = CLI.OK
+    started = {r: _job_started(run_state(r)) for r in going}
+    for r in going:
+        try:
+            res = cancel(r)
+        except Exception as exc:
+            note(f"[ferret] {r}: cancel failed ({type(exc).__name__}: {exc})")
+            rc = CLI.FAILED
+            continue
+        note(f"[ferret] {r}: {res.get('status')} / {res.get('plugin_status')}"
+             + (f" ({res['message']})" if res.get("message") else ""))
+    if _fetch_after_cancel(args):
+        ran = [r for r in going if started[r]]
+        for r in sorted(set(going) - set(ran)):
+            note(f"[ferret] {r}: the job had not started; nothing to fetch")
+        if ran and _fetch_runs(ran, args.fetch_wait) != CLI.OK:
+            rc = CLI.FAILED
+    return rc
+
+
+def _job_started(state: dict) -> bool:
+    """Whether a run's job got to run (as far as the last monitor pass saw): only then are there
+    logs and archives to fetch after a cancel."""
+    mon = (state.get("steps") or {}).get("monitor") or {}
+    return mon.get("state") not in (None, "submitted")
+
+
+def _fetch_after_cancel(args) -> bool:
+    from ..site import defaults
+    if args.no_fetch:
+        return False
+    return bool((defaults().get("cancel") or {}).get("fetch", True))
+
+
+def _fetch_runs(runs: list[str], wait_s) -> int:
+    """Fetch each run's logs and archives (submit.fetch) and say what came back."""
+    from ..submit import fetch
+    rc = CLI.OK
+    for r in runs:
+        note(f"[ferret] {r}: waiting for the job to stop on the facility, then downloading its logs and archives")
+        try:
+            view = fetch(r, wait_s=wait_s, log=note)
+        except Exception as exc:                         # noqa: BLE001  (one run must not stop the others)
+            note(f"[ferret] {r}: fetch failed ({type(exc).__name__}: {exc})")
+            rc = CLI.FAILED
+            continue
+        got = view.get("fetched", {})
+        files = got.get("files") or {}
+        ok = sorted(Path(str(k)).name for k, v in files.items() if not str(v).startswith(("error", "skipped")))
+        bad = sorted(Path(str(k)).name for k, v in files.items() if str(v).startswith("error"))
+        note(f"[ferret] {r}: job {got.get('job_state')}; downloaded {', '.join(ok) or 'nothing'}"
+             + (f"; not there: {', '.join(bad)}" if bad else "")
+             + (f"; results in {view['results'].get('dir')}" if isinstance(view.get("results"), dict) and view["results"].get("dir") else ""))
+    return rc
+
+
+def cmd_fetch(args):
+    """Download the logs and archives of runs that ended without them (cancelled ones)."""
+    from ..runs import select_runs
+    runs = select_runs(args.run)
+    if not runs:
+        note("[ferret] no runs to fetch")
+        return CLI.FAILED
+    return _fetch_runs(runs, args.wait)
+
+
+def _confirm(going: list[str]) -> bool:
+    """Ask before cancelling runs picked by --all or a glob (no terminal: no, with the flag to add)."""
+    note("[ferret] would cancel " + str(len(going)) + " run(s):\n  " + "\n  ".join(going))
+    if not sys.stdin.isatty():
+        note("[ferret] add --yes to cancel them")
+        return False
+    return input("cancel them? [y/N] ").strip().lower() in ("y", "yes")
+
+
+def cmd_retry(args):
+    """Force it: reopen a run Ferret stopped (or that failed) and let the backend retry it."""
+    from ..monitor import status_line
+    from ..submit import retry
+    print(status_line(args.run, retry(args.run)))
+    note(f"[ferret] {args.run} reopened; Ferret will not stop its retries. Follow with: "
+         f"ferret status {args.run} --watch")
+    return CLI.OK
+
+
+def cmd_resubmit(args):
+    """Cancel a run (while it waits in the queue) and submit it again with new settings."""
+    from ..resubmit import ResubmitError, resubmit
+    try:
+        res = resubmit(args.run, args.set, force=args.force, yes=args.yes, log=note, max_attempts=args.max_attempts)
+    except ResubmitError as exc:
+        note(f"[ferret] {exc}")
+        return CLI.WARNINGS
+    print(json.dumps(res, indent=2, default=str))
+    if res.get("run_id"):
+        note(f"[ferret] {res['run_id']} replaces {args.run}; follow with: ferret status {res['run_id']} --watch")
+    return CLI.OK if res.get("failed_steps") is None else CLI.SUBMIT_FAILED
+
+
+# ======================================================================== results, runs, record, backends
+
+def cmd_results(args):
+    """Unpack a run's results.tgz into $FERRET_RESULTS_DIR/<run_id>/files and list what was left out."""
+    from .. import results
+    from ..runs import run_dir
+    target = Path(args.run).expanduser()
+    if target.is_file():                                   # results.tgz itself
+        run_id, tgz = target.resolve().parent.name, target
+    else:
+        run_id = target.name if target.is_dir() else args.run
+        rd = run_dir(target if target.is_dir() else run_id)
+        tgz = results.find_archive(str(rd) if rd else None)
+    if not tgz:
+        note(f"[ferret] no results.tgz for {run_id} yet: it is downloaded when the run ends "
+             f"(`ferret status {run_id}`); jobs submitted with --no-results or before Ferret wrote "
+             "job format 6 have none")
+        return CLI.FAILED
+    for line in results.describe(results.unpack(run_id, tgz)):
+        print(line)
+    return CLI.OK
+
+
+def cmd_runs(args):
+    """Runs the backend knows on this machine, newest first: created, id, status, job state, site."""
+    from .. import backends
+    backend = backends.get()
+    if args.reindex:
+        if not hasattr(backend, "reindex"):
+            note(f"[ferret] the {backend.name} backend keeps no run index")
+            return CLI.FAILED
+        backend.reindex(log=note)
+    runs = backend.list_runs()
+    if not runs:
+        note(f"[ferret] no runs known to the {backend.name} backend on this machine")
+        return CLI.FAILED
+    for r in sorted(runs, key=lambda r: r.created, reverse=True)[:args.limit]:
+        rec = " record" if r.extra.get("record") else ""
+        print(f"{r.created[:19]:19}  {r.run_id:50} {r.status or '?':9} {r.plugin_status or '':9} {r.site or ''}{rec}")
+    return CLI.OK
+
+
+def cmd_record(args):
+    """The job record of a run (its jobrecord.tgz), and run.json written again with it."""
+    from .. import record, runinfo
+    rec, run_dir = record.from_run(args.run)
+    print(json.dumps(rec, indent=2, default=str) if args.json else "\n".join(record.summary(rec)))
+    written = runinfo.refresh(run_dir) if run_dir else None
+    if written:
+        note(f"[ferret] run summary written again with the record: {written}")
+    return CLI.OK
+
+
+def cmd_backends(args):
+    """The backends Ferret knows: which one is chosen, whether it is usable here, what it can do."""
+    from .. import backends
+    chosen = backends.chosen_name()
+    for name in backends.names():
+        try:
+            b = backends.get(name)
+            ok, why = b.available()
+            caps = ", ".join(sorted(b.capabilities)) or "-"
+        except Exception as exc:
+            ok, why, caps = False, f"{type(exc).__name__}: {exc}", "-"
+        mark = "*" if name == chosen else " "
+        print(f"{mark} {name:14} {'usable' if ok else 'not usable'}{(': ' + why) if why else ''}")
+        print(f"  {'':14} can: {caps}")
+    print(f"(* = chosen: --backend, $FERRET_BACKEND, the site profile's backend:, else {backends.DEFAULT})")
+    return CLI.OK
+
+
+# ======================================================================== the parsers
+
+def add_parsers(sub) -> None:
+    sp = sub.add_parser("backends", help="the backends Ferret knows, which is chosen, what each can do")
+    sp.set_defaults(fn=cmd_backends)
+    sp = sub.add_parser("submit", help="submit a bundle (dir with globusiri_job.yaml) or a GlobusIRI job file")
+    sp.add_argument("target", help="bundle directory or job YAML")
+    sp.add_argument("--dry-run", action="store_true", help="GlobusIRI job_submit --dry-run")
+    sp.add_argument("--run-id", help="default <run name>-<UTC stamp>")
+    sp.add_argument("--no-validate", action="store_true", help="skip GlobusIRI's pre-submit validation")
+    sp.add_argument("--record", action="store_true", help="add the job record around a job file's command")
+    keep_retrying_args(sp)
+    sp.add_argument("--allow-stale", action="store_true", help="submit a bundle written by an older Ferret "
+                    "as it is (default: refuse it and print the command that writes it again)")
+    sp.set_defaults(fn=cmd_submit)
+    _add_status(sub)
+    sp = sub.add_parser("cancel", help="cancel runs: their IRI jobs (queued or running) and transfers")
+    sp.add_argument("run", nargs="*", help="run ids, GlobusIRI run directories, or quoted globs on run ids")
+    sp.add_argument("--all", action="store_true", help="every run GlobusIRI has not finished with")
+    sp.add_argument("-y", "--yes", action="store_true", help="do not ask (with --all or a glob)")
+    sp.add_argument("--no-fetch", action="store_true", help="do not wait for the job to stop and download "
+                    "its logs, results.tgz and jobrecord.tgz (default: defaults.yaml cancel.fetch)")
+    sp.add_argument("--fetch-wait", type=float, metavar="S", help="wait at most S seconds for the job to stop "
+                    "before downloading (default: defaults.yaml cancel.wait_s)")
+    sp.set_defaults(fn=cmd_cancel)
+    sp = sub.add_parser("fetch", help="download the logs, results.tgz and jobrecord.tgz of runs that ended "
+                        "without them (cancelled), then unpack and write run.json as for any ended run")
+    sp.add_argument("run", nargs="+", help="run ids, GlobusIRI run directories, or quoted globs on run ids")
+    sp.add_argument("--wait", type=float, metavar="S", help="wait at most S seconds for the job to stop first "
+                    "(default: defaults.yaml cancel.wait_s)")
+    sp.set_defaults(fn=cmd_fetch)
+    sp = sub.add_parser("retry", help="force it: reopen a run Ferret stopped for a permanent error (or "
+                        "a failed one) and let the backend retry it; Ferret will not stop it again")
+    sp.add_argument("run", help="run id")
+    sp.set_defaults(fn=cmd_retry)
+    sp = sub.add_parser("resubmit", help="change a submitted job: cancel it while it waits in the queue and "
+                        "submit it again with new settings (queue, time, nodes, cores)")
+    sp.add_argument("run", help="run id")
+    sp.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="new setting, e.g. resources.queue=regular, resources.walltime=2h; repeatable")
+    sp.add_argument("--force", action="store_true", help="also when the job is already running (it starts over)")
+    retry = sp.add_mutually_exclusive_group()
+    retry.add_argument("--no-retry", dest="max_attempts", action="store_const", const=1,
+                       help="the new run fails at its first failed step")
+    retry.add_argument("--max-attempts", dest="max_attempts", type=int, metavar="N")
+    sp.add_argument("-y", "--yes", action="store_true", help="submit even when the new settings give warnings")
+    sp.set_defaults(fn=cmd_resubmit)
+    sp = sub.add_parser("results", help="unpack a run's results.tgz into $FERRET_RESULTS_DIR/<run>/files "
+                        "(status does this when the run ends) and list the files left on the facility")
+    sp.add_argument("run", help="run id, GlobusIRI run directory or results.tgz")
+    sp.set_defaults(fn=cmd_results)
+    sp = sub.add_parser("runs", help="runs the backend knows on this machine, newest first")
+    sp.add_argument("--limit", type=int, default=30)
+    sp.add_argument("--reindex", action="store_true", help="first rebuild the backend's run index from the "
+                    "saved run states (GlobusIRI: drops runs whose state.json is gone)")
+    sp.set_defaults(fn=cmd_runs)
+    sp = sub.add_parser("record", help="a run's job record (jobrecord.tgz); writes its run.json again")
+    sp.add_argument("run", help="run id, GlobusIRI run directory or jobrecord.tgz")
+    json_arg(sp)
+    sp.set_defaults(fn=cmd_record)
+
+
+def _add_status(sub) -> None:
+    sp = sub.add_parser("status", help="GlobusIRI monitor pass for one or more runs (downloads and unpacks "
+                        "results when a run ends)")
+    sp.add_argument("run", nargs="*", help="run ids, GlobusIRI run directories, or quoted globs on run ids "
+                    "('test_MC16_*')")
+    sp.add_argument("--all", action="store_true", help="also every run GlobusIRI has not finished with")
+    sp.add_argument("--watch", action="store_true", help="repeat until every run ends (exit 0 if all finished, "
+                    "else 1); with several runs, a table at the end")
+    sp.add_argument("--poll", type=int, default=60, help="seconds between passes with --watch (60)")
+    sp.add_argument("--json", action="store_true", help="with several runs, also print every status as JSON")
+    sp.add_argument("--site", action="append", metavar="NAME", help="only runs at this site profile "
+                    "(crux, perlmutter); repeatable")
+    sp.add_argument("--since", default=RECENT_DEFAULT, help="with --all and no --watch: also list runs that ended "
+                    f"within this time (24h, 90m, 2d; default {RECENT_DEFAULT})")
+    sp.add_argument("--heartbeat", type=int, default=10, metavar="N", help="with --watch: a one-line per-site "
+                    "summary after N passes with no change (0 = never; default 10)")
+    sp.add_argument("--detail", action="store_true", help="with --watch: one line per run instead of one line "
+                    "for several runs of a site failing the same way")
+    sp.add_argument("--log", metavar="FILE", help="with --watch: the log file (default: "
+                    "<state dir>/watch/watch-<UTC time>.log; every watch writes one)")
+    sp.add_argument("--silent", action="store_true", help="with --watch: print nothing but the log file's "
+                    "path; everything goes to the log")
+    sp.add_argument("--globusiri-log", action="store_true", help="with --watch: also show GlobusIRI's own "
+                    "lines (always in the log)")
+    sp.set_defaults(fn=cmd_status)

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Fake hostname: $FAKE_HOST when set (lets one machine play several nodes)
+if [ -n "${FAKE_HOST:-}" ]; then echo "$FAKE_HOST"; exit 0; fi
+for h in /bin/hostname /usr/bin/hostname; do [ -x "$h" ] && exec "$h" "$@"; done
+uname -n

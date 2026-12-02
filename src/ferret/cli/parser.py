@@ -1,0 +1,28 @@
+"""The `ferret` argument parser: the global options here, each command group's own in its module."""
+from __future__ import annotations
+
+import argparse
+
+from . import adopt_cmd, auth_cmd, config_cmd, runs_cmd, site_cmd, vet_cmd
+
+# the command groups, in the order `ferret --help` lists them; each module has add_parsers(sub)
+COMMAND_GROUPS = (config_cmd, site_cmd, adopt_cmd, runs_cmd, auth_cmd, vet_cmd)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    from ..provenance import describe as build_description
+    p = argparse.ArgumentParser(prog="ferret", description="Ferret: site discovery, job adoption, "
+                                "submission and monitoring on HPC through GlobusIRI.")
+    p.add_argument("--version", action="version", version=build_description())
+    p.add_argument("--site", default=None, help="site profile (default $FERRET_SITE, else `site:` in "
+                   "configs/defaults, e.g. crux)")
+    p.add_argument("--site-file", help="site profile YAML instead of the packaged one")
+    p.add_argument("--globusiri-sites", help="GlobusIRI sites.yaml (default $GLOBUSIRI_WORK_DIR/config/sites.yaml)")
+    p.add_argument("--no-globusiri-sites", action="store_true", help="ignore the GlobusIRI site config (then a "
+                   "job must name its own project: -A or --set resources.project=...)")
+    p.add_argument("--backend", help="what submits and follows jobs: globusiri (default), globuscompute "
+                   "(planned); default $FERRET_BACKEND or the site profile's backend:")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+    for group in COMMAND_GROUPS:
+        group.add_parsers(sub)
+    return p

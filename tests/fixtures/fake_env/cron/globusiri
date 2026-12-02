@@ -1,0 +1,12 @@
+#!/bin/bash
+# Fake globusiri for the cron runner: records its arguments; validate --json prints one record
+echo "$*" >> "${FAKE_GLOBUSIRI_CALLS:-/dev/null}"
+case "$*" in
+  *validate*)   # like `globusiri validate --json`: one object per check, exit 7 when one fails
+    st=${FAKE_VALIDATE_IRI:-OK}
+    echo '{"site": "ALCF_CRUX", "kind": "iri", "check": "token file", "status": "OK", "detail": "expires in 41h", "expires_at": 1}'
+    echo "{\"site\": \"ALCF_CRUX\", \"kind\": \"iri\", \"check\": \"api\", \"status\": \"$st\", \"detail\": \"ls Home\", \"expires_at\": null}"
+    echo '{"site": null, "kind": "e2e", "check": "endpoint Crux", "status": "OK", "detail": "ls rucio", "expires_at": null}'
+    if [ "$st" = FAIL ]; then exit 7; fi ;;
+  *refresh*)  echo "refreshed" ; [ "${FAKE_REFRESH_RC:-0}" = 0 ] || exit "$FAKE_REFRESH_RC" ;;
+esac

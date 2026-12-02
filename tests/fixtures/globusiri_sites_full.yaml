@@ -1,0 +1,214 @@
+# The tests' whole GlobusIRI sites.yaml: GlobusIRI's example as of 960959c (iri.api_version), with
+# a user's own work and log folders. `globusiri init` copies the example to <WORK_DIR>/config/sites.yaml.
+#
+# WORK_DIR = $GLOBUSIRI_WORK_DIR if set, else the per-user globusiri data dir
+#            (platformdirs.user_data_dir("globusiri"), e.g. ~/.local/share/globusiri).
+# `globusiri paths` prints the resolved locations.
+#
+# Local files are found by convention under WORK_DIR, so this file needs no local paths:
+#   <WORK_DIR>/config/sites.yaml
+#   <WORK_DIR>/tokens/{iri,https,e2e}/...   (0700; never commit)
+#   <WORK_DIR>/logs/
+#   <WORK_DIR>/runs/<run_id>/
+#   <WORK_DIR>/templates/                   (user templates; override packaged ones)
+#   <WORK_DIR>/inputs/                      (files uploaded with each job)
+#   <WORK_DIR>/jobs/                        (job files, e.g. perlmutter_example_job.yaml)
+#
+# This file describes SITES and is not edited per job. Per-job settings (resources,
+# template, inputs, staging) go in a job file passed to `globusiri job submit` / `run`.
+# Any relative local path below is resolved against WORK_DIR. ${VAR} is expanded.
+# This file never contains token values.
+#
+# Remote paths (remote.*, e2e.base_path) are HPC *mount* paths; they are translated to
+# Globus paths by the `path_map` of the collection being accessed.
+#
+# Three independent tokens: iri (per facility), https (per site collection),
+# e2e (one Transfer token). They are not interchangeable.
+
+defaults:
+  globus_client_id: 00000000-0000-4000-8000-000000000001   # your Globus native app (made up here)
+  refresh_min_lifetime: 6h                                  # `refresh` is a no-op if token lives longer
+  retries: 3
+  # A run whose upload or download still fails after the client's retries ends upload_failed /
+  # download_failed. `globusiri monitor` (and the daemon) redo that transfer every
+  # transfer_retry_interval, at most transfer_retries times; then the run is
+  # final_upload_failed / final_download_failed. `globusiri monitor RUN_ID` retries at once.
+  transfer_retries: 3
+  transfer_retry_interval: 10m
+
+# --------------------------------------------------------------------------
+# Run index (bookkeeping of submit/monitor runs). Default: the SQLite file
+# <WORK_DIR>/runs/index.db, nothing to configure. To use MySQL/MariaDB instead (e.g. the
+# Harvester database), set database.url (pip install 'globusiri[mysql]' for PyMySQL).
+# $GLOBUSIRI_DATABASE_URL overrides database.url. Full run states stay in
+# <WORK_DIR>/runs/<run_id>/state.json either way.
+# --------------------------------------------------------------------------
+# database:
+#   url: mysql+pymysql://harvester:${GLOBUSIRI_DB_PASSWORD}@dbhost:3306/harvester
+#   namespace: harvester-prod    # rows of this WORK_DIR; default: the WORK_DIR runs path
+#   pool_recycle: 3600           # seconds; also pool_size, max_overflow, pool_timeout
+
+# --------------------------------------------------------------------------
+# Globus E2E (Transfer) token + endpoints: shared by all sites
+# tokens: <WORK_DIR>/tokens/e2e/{refresh,access}.yaml
+# --------------------------------------------------------------------------
+e2e:
+  panda_secret_key: USATLAS_HPC_TRANSFER_TOKEN
+  sync_level: exists          # exists | size | mtime | checksum
+  verify_checksum: true
+  max_files_per_task: 1000
+  poll_interval: 30           # seconds
+  timeout: 24h
+  # label -> endpoint. Give `id`, `query` (+ `pick`), or both; with both, login fails if
+  # the search result differs from `id`. data_access: request data_access/https consent.
+  # path_map: HPC mount prefix -> Globus path prefix for this endpoint (omit if identical).
+  # session_domains: identity domains `e2e login` makes you log in with, one by one, before
+  #   it issues the token (a scope alone only asks for consent, never for a site login).
+  #   Use the domain of the identity the collection requires, as shown in Globus under
+  #   Settings -> Identities (e.g. you@example.org -> example.org). Empty = no extra logins.
+  endpoints:
+    Tier1_dCache:
+      id: 00000000-0000-4000-8000-000000000002
+      query: Tier1 dCache         # a Globus search for the collection
+      pick: 0
+      data_access: true
+      session_domains: [example.org]   # the domain of your Globus identity at that site
+      path_map:                   # dCache namespace -> path on its Globus collection
+        /pnfs: /door01     # /pnfs/atlas.example.org/x -> /door01/atlas.example.org/x
+    NERSC:
+      id: 00000000-0000-4000-8000-000000000003
+      query: NERSC DTN
+      pick: 0
+      data_access: true
+      session_domains: [nersc.gov]
+      path_map: {}                # Globus path == Perlmutter mount path
+    Crux:
+      id: 00000000-0000-4000-8000-000000000004
+      query: alcf#dtn_eagle
+      pick: 0
+      data_access: true
+      session_domains: [alcf.anl.gov]
+      path_map:
+        /lus/eagle/projects: /    # /lus/eagle/projects/MyProject/x -> /MyProject/x
+
+# --------------------------------------------------------------------------
+# Sites
+# --------------------------------------------------------------------------
+sites:
+
+  NERSC_Perlmutter:
+    facility: nersc
+    iri:
+      # tokens: <WORK_DIR>/tokens/iri/nersc.{refresh.json,access.yaml}
+      base_url: https://api.iri.nersc.gov
+      api_version: v1                   # IRI API version: v1 or v2 (default: nersc v1, alcf v2)
+      resource_id: 00000000-0000-4000-8000-000000000005
+      panda_secret_key: NERSC_IRI_ACCESS   # JSON payload (bare-token secrets still readable)
+      session_domains: [nersc.gov]      # `iri login` asks for a login per domain first
+      validate: true
+      debug: true
+      # NERSC's transient "Unable to get sfapi data": a call is sent again after
+      # sfapi_retry_sleep, and fails after sfapi_retries attempts in a row
+      sfapi_retries: 3
+      sfapi_retry_sleep: 3s
+      # any other failed IRI call (except 404/501 answers and job submission): attempts in
+      # all, and the wait between them
+      retries: 3
+      retry_sleep: 10s
+
+    remote:
+      # work_dir: /global/cfs/cdirs/m0000/ferret_workdir
+      work_dir: /pscratch/sd/a/auser/IRI_workdir/jobs
+      work_dir_resource_id: null        # null -> iri.resource_id
+      # log_dir: /global/cfs/cdirs/m0000/www/PanDA_logs/IRI
+      log_dir: /pscratch/sd/a/auser/IRI_workdir/logs
+      log_dir_resource_id: null         # null -> work_dir_resource_id
+      upload_method: globus_https                # iri | globus_https
+
+    # Facility API capabilities: fields this IRI backend rejects in job_spec.resources.
+    unsupported_resource_fields: []
+
+    # Optional per-site defaults for job files (see jobs/*.yaml); any job file overrides them.
+    job_defaults:
+      # project: m0000
+      project: m0000
+      constraint: cpu
+
+    https:
+      # tokens: <WORK_DIR>/tokens/https/NERSC_Perlmutter.{refresh,access}.yaml
+      # The collection is discovered at `https login`; its collection_id + https_server are
+      # stored in the token files and read from there at runtime.
+      collection_query: NERSC DTN
+      collection_pick: 0
+      collection_id: null               # optional pin; skips the search
+      panda_secret_key: NERSC_HTTPS_TOKEN
+      # a failed HTTPS download/upload (e.g. 404 for a file the collection does not see yet,
+      # a transient GlobusError): attempts in all, and the wait between them
+      retries: 3
+      retry_sleep: 10s
+      session_domains: [nersc.gov]       # `https login` asks for a login per domain first
+      path_map: {}                      # Globus path == Perlmutter mount path
+
+    e2e:
+      endpoint: NERSC                   # label in e2e.endpoints
+      base_path: /global/cfs/cdirs/m0000/ferret_workdir/rucio
+      stagein:
+        src_endpoint: Tier1_dCache
+        src_path: /door01/atlas.example.org/atlasdatadisk/rucio/
+      stageout:
+        dst_endpoint: Tier1_dCache
+        dst_path: /door01/atlas.example.org/atlasdatadisk/rucio/
+
+  ALCF_CRUX:
+    facility: alcf
+    iri:
+      # tokens: <WORK_DIR>/tokens/iri/alcf.{refresh.json,access.yaml}
+      base_url: https://api.alcf.anl.gov
+      api_version: v2                   # /api/v2: filesystem calls are POST with a JSON body
+      resource_id: 00000000-0000-4000-8000-000000000006
+      panda_secret_key: ALCF_IRI_ACCESS
+      session_domains: [alcf.anl.gov]
+      validate: true
+      debug: true
+
+    remote:
+      # work_dir: /lus/eagle/projects/MyProject/shared/IRI_workdir/jobs
+      work_dir: /lus/eagle/projects/MyProject/auser/IRI_workdir/jobs
+      work_dir_resource_id: 00000000-0000-4000-8000-000000000007   # Eagle filesystem
+      # log_dir: /lus/eagle/projects/MyProject/shared/IRI_workdir/jobs
+      log_dir: /lus/eagle/projects/MyProject/auser/IRI_workdir/logs
+      log_dir_resource_id: null
+      upload_method: globus_https
+
+    # ALCF's PBS-backed IRI returns HTTP 501 for these.
+    unsupported_resource_fields: [process_count, processes_per_node, cpu_cores_per_process]
+
+    job_defaults:
+      project: MyProject
+      custom_attributes:
+        filesystems: home:eagle
+
+    https:
+      # tokens: <WORK_DIR>/tokens/https/ALCF_CRUX.{refresh,access}.yaml
+      # Different collection from the E2E endpoint `Crux`; discovered at `https login`.
+      collection_query: alcf#dtn_eagle
+      collection_pick: 0
+      collection_id: null
+      panda_secret_key: ALCF_CRUX_HTTPS_TOKEN
+      # a failed HTTPS download/upload (e.g. 404 for a file the collection does not see yet,
+      # a transient GlobusError): attempts in all, and the wait between them
+      retries: 3
+      retry_sleep: 10s
+      session_domains: [alcf.anl.gov]
+      path_map:
+        /lus/eagle/projects: /          # .../IRI_workdir/jobs -> /MyProject/shared/IRI_workdir/jobs
+
+    e2e:
+      endpoint: Crux
+      base_path: /lus/eagle/projects/MyProject/shared/IRI_workdir/rucio  # -> /MyProject/... via endpoints.Crux.path_map
+      stagein:
+        src_endpoint: Tier1_dCache
+        src_path: /door01/atlas.example.org/atlasdatadisk/rucio/
+      stageout:
+        dst_endpoint: Tier1_dCache
+        dst_path: /door01/atlas.example.org/atlasdatadisk/rucio/

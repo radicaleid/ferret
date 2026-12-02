@@ -1,0 +1,41 @@
+# What to do about facility errors Ferret recognises. `ferret status` adds the first matching hint
+# under a failed (or retrying) run. A site profile can add its own under `error_hints:`; those are
+# tried first. Fields:
+#   match   a Python regular expression, searched (case-insensitive) in the run's error text
+#   hint    the advice; {project}, {queue}, {site} are filled from the run's job file when known
+#   final   true = the facility will refuse it every time: GlobusIRI's retries cannot help
+
+- match: 'More resources requested than allowed for logical queue|requested core-equivalents'
+  hint: "more CPUs or nodes than the {queue} queue allows; lower them (--set resources.n_cpu_per_node=...) or pick another queue, then `ferret resubmit`"
+  final: true
+
+- match: 'Invalid qos specification|Invalid account or account/partition combination|Invalid account'
+  hint: "the facility does not accept queue {queue} with project {project}; check both (--set resources.queue=... / resources.project=...)"
+  final: true
+
+- match: 'Job violates accounting/QOS policy|QOSMax\w*Limit|AssocMax\w*Limit'
+  hint: "over a per-user or per-project limit of the {queue} queue (jobs, nodes or time); wait for other jobs to end, or use another queue"
+  final: false
+
+- match: 'Requested time limit is invalid|time limit.*exceeds'
+  hint: "the time asked for is longer than the {queue} queue allows; --set resources.walltime=..."
+  final: true
+
+- match: 'qsub: Job exceeds queue resource limits|exceeds queue resource limits'
+  hint: "more than the {queue} queue allows (nodes, time or cores); change the request or the queue"
+  final: true
+
+- match: 'HTTP 401|Unauthorized|token.*(expired|invalid)'
+  hint: "the facility refused the token; log in again: globusiri iri login {site} --force && globusiri https login {site}"
+  final: true
+
+# The facility's API server could not reach its own scheduler back end: its certificate for that
+# connection is out of date or untrusted (ALCF Crux, 2026-11-27: "Compute query failed: [SSL:
+# CERTIFICATE_VERIFY_FAILED] ... certificate has expired"). Nothing in the job is wrong.
+- match: 'CERTIFICATE_VERIFY_FAILED|certificate has expired|certificate verify failed'
+  hint: "the facility's API server failed on its own certificate when passing the job to {site}'s scheduler (a facility fault; the job is fine). Report it to the facility's support with the error text and time; resubmit once they fix it (`ferret resubmit`)"
+  final: false
+
+- match: 'HTTP 50[0-4]|Compute query response could not be parsed|Service Unavailable|Bad Gateway'
+  hint: "the facility answered with a server error ({site}); GlobusIRI retries it. If it keeps failing, check the facility: ferret site status"
+  final: false

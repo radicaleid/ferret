@@ -1,0 +1,7 @@
+#!/bin/bash
+# Fake sinfo: -N node list (name|state|cpus|mem MB|features) or the partition summary
+case "$*" in
+  *-N*) printf '%s\n' "nid001000|idle|256|515000|cpu,ss11" "nid001001|allocated|256|515000|cpu,ss11" \
+                      "nid001002|down*|256|515000|cpu,ss11" "nid200000|idle|128|256000|gpu,a100" ;;
+  *) echo "regular_milan_ss11|up|2-00:00:00|3072|mixed" ;;
+esac

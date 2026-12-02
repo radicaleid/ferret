@@ -1,0 +1,18 @@
+#!/bin/bash
+# ferret adopt: stand-in for `{{ tool }}` while your script runs on this machine.
+# It records the call (arguments, working directory, environment) instead of submitting,
+# and answers like {{ tool }} does, so scripts that read the job id keep going.
+dir="${FERRET_CAPTURE_DIR:?}"
+n=$(find "$dir" -maxdepth 1 -name '*.argv' | wc -l)
+id=$(printf '%03d' $((n + 1)))
+printf '%s\0' "$@" > "$dir/$id.argv"
+printf '%s' "{{ tool }}" > "$dir/$id.tool"
+printf '%s' "$PWD" > "$dir/$id.cwd"
+env -0 > "$dir/$id.env"
+[ -t 0 ] || cat > "$dir/$id.stdin"            # a script given on stdin
+jobid=$((900000 + 10#$id))
+{% if tool == 'sbatch' %}
+case " $* " in *" --parsable "*) echo "$jobid" ;; *) echo "Submitted batch job $jobid" ;; esac
+{% else %}
+echo "$jobid.ferret"
+{% endif %}

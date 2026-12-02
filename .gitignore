@@ -1,0 +1,20 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+bundles/
+dist/
+ferret_local/
+results/
+
+# credentials and local secrets: never committed
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+**/tokens/
+cron.env
+secrets.yaml
+credentials.yaml

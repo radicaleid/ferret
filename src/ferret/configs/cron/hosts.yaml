@@ -1,0 +1,64 @@
+# Host profiles for GlobusIRI token upkeep (`ferret auth cron`).
+# The same runner (globusiri_cron.sh) runs on every host; what differs between hosts is here and
+# ends up in <cron dir>/cron.env and in the schedule. Command-line options override a profile.
+#
+#   scheduler      crontab: classic per-node cron (the block goes into `crontab -l`);
+#                  acron: CERN acron (lines carry a target host; install with `acrontab -e`)
+#   host_patterns  hostname substrings that select the profile automatically
+#   acron_host     acron only: the host acron runs the command on
+#   work_dir       GlobusIRI WORK_DIR (holds the refresh tokens: a private, non-purged place);
+#                  empty = $GLOBUSIRI_WORK_DIR of the shell running `ferret auth cron install`
+#   minutes        minute of the hour for each task; every task runs every `every_hours` hours
+#   upload_to_panda  only ONE host may write the PanDA secret. Every profile here ships with false:
+#                  choose your writer in user/config.yaml, e.g.
+#                    cron: {hosts: {lxplus: {upload_to_panda: true, validate_args: [--panda]}}}
+#                  (or `ferret auth cron install --upload-to-panda` on that one host)
+#   validate_args  extra `globusiri validate` arguments
+#   notes          printed by `ferret auth cron show`
+#
+# Single-host mode only: each host here refreshes its own tokens. GlobusIRI's split mode (a runtime
+# host that only runs `globusiri <kind> download_from_panda` every hour, fed by one token host with
+# --upload-to-panda) has no profile yet; see the Ferret README, "Token upkeep with cron".
+
+default:
+  scheduler: crontab
+  host_patterns: []
+  work_dir: ""
+  every_hours: 2
+  minutes: {refresh_iri: 0, refresh_https: 5, refresh_e2e: 10, validate: 30}
+  min_lifetime: 6h
+  upload_to_panda: false
+  validate_args: []
+  log_retention_days: 90
+  notes:
+    - "crontabs are per node: install on ONE pinned login node and log in there to check it"
+
+improv:                    # LCRC Improv: testing and scans (benchmarking, overrun studies)
+  scheduler: crontab
+  host_patterns: [improv, ilogin]
+  work_dir: ""             # the WORK_DIR Ferret already uses (setup.sh)
+  every_hours: 2
+  # offset +15 min from lxplus so the two hosts' logs never interleave
+  minutes: {refresh_iri: 15, refresh_https: 20, refresh_e2e: 25, validate: 45}
+  min_lifetime: 6h
+  upload_to_panda: false   # one writer only: see upload_to_panda at the top
+  validate_args: []
+  log_retention_days: 90
+  notes:
+    - "crontabs are per node: install on ONE pinned Improv login node (note its name)"
+
+lxplus:                    # CERN lxplus: production-like submission for HPC monitoring (SPOT)
+  scheduler: acron
+  host_patterns: [lxplus]
+  acron_host: lxplus.cern.ch
+  work_dir: "$HOME/private/globusiri_work"   # AFS ignores chmod; ~/private is ACL-protected
+  every_hours: 2
+  minutes: {refresh_iri: 0, refresh_https: 5, refresh_e2e: 10, validate: 30}
+  min_lifetime: 6h
+  upload_to_panda: false   # one writer only: see upload_to_panda at the top
+  validate_args: []
+  log_retention_days: 90
+  notes:
+    - "acron gives fresh Kerberos/AFS credentials on each run, so AFS paths work"
+    - "acron may run each job on a different lxplus node: the /tmp lock only guards one node (fine at 2 h)"
+    - "check the work dir ACL: fs listacl ~/private"

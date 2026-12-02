@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+import json
+nodes = {f"x1000c0s{i}b0n0": {"state": "free" if i % 3 else "job-busy",
+         "resources_available": {"ncpus": 256, "mem": "263000000kb", "system": "crux"}} for i in range(6)}
+nodes["x9"] = {"state": "down,offline", "resources_available": {"ncpus": 256, "mem": "263000000kb", "system": "crux"}}
+print(json.dumps({"nodes": nodes}))

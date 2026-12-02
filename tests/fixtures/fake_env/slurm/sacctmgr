@@ -1,0 +1,6 @@
+#!/bin/bash
+# Fake `sacctmgr -nP show qos ...` (Perlmutter CPU-like limits) and `show assoc`
+case "$*" in
+  *qos*format=Name*) printf '%s\n' "debug|00:30:00|2|5|||" "regular|2-00:00:00||5000|||" "premium|2-00:00:00||5|||" "preempt|2-00:00:00||5000||node=128|" ;;
+  *assoc*) echo "m0000||debug,regular,premium,preempt|debug" ;;
+esac

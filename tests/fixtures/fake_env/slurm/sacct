@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake Slurm sacct -P: header + one line
+echo "JobID|JobName|State|Submit|Eligible|Start|End|Elapsed|TimelimitRaw|QOS|Partition|Account|NNodes|AllocCPUS|TotalCPU|MaxRSS"
+echo "${SLURM_JOB_ID:-1}|ferret|RUNNING|2026-11-23T18:00:00|2026-11-23T18:00:00|2026-11-23T18:07:00|Unknown|00:01:05|30|debug|regular_milan_ss11|m0000|1|256|00:00:00|"

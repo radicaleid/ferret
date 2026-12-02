@@ -1,0 +1,36 @@
+# Ferret's own defaults: used only when nothing more specific says otherwise.
+# Order, later wins: this file, $FERRET_HOME/user/config.yaml (`defaults: {site: perlmutter}`),
+# $FERRET_<NAME> in the shell, the command's own flags.
+
+# The site profile (configs/sites/<name>.yaml) for commands given no --site and no $FERRET_SITE.
+# Its globusiri_site is also the GlobusIRI site a job file or token command falls back to.
+site: crux
+
+# After `ferret cancel` (and with `ferret fetch`): the job is told to stop, its task 0 packs the
+# record and results (jobrecord.tgz, results.tgz), and Ferret downloads them with the job's
+# stdout/stderr, as for a run that ended by itself. GlobusIRI's own cancel downloads nothing.
+#   fetch:  do it after every cancel (`ferret cancel --no-fetch` skips it once)
+#   wait_s: at most this long for the job to stop on the facility before downloading what is there
+#   poll_s: how often to ask the facility meanwhile
+cancel:
+  fetch: true
+  wait_s: 300
+  poll_s: 15
+
+# Stop the tasks before the requested walltime ends, so the rest of it goes to what Ferret does at
+# the end: each task notes its code, task 0 records the end and packs jobrecord.tgz and results.tgz,
+# and the job ends by itself, so GlobusIRI downloads them (a job the scheduler kills may not get
+# that far). Per job: --stop-before DURATION (0 = off) and --stop-signal NAME.
+#   before:  this long before the walltime ends ...
+#   at_most: ... but never more than this share of the walltime (a 30 m debug job keeps 27 m)
+#   signal:  sent to every task and what it started (the PanDA pilot stops a payload with SIGTERM)
+#   grace:   then SIGKILL to whatever is still running after this long
+#   reason:  the PanDA pilot error recorded for the stop (pilot/common/errorcodes.py: REACHEDMAXTIME)
+#   pilot_signal_codes: the pilot's error code for a task ended by each signal (exit 128 + signal)
+walltime_stop:
+  before: 5m
+  at_most: 10%
+  signal: TERM
+  grace: 60s
+  reason: {code: 1213, name: REACHEDMAXTIME, text: "Reached batch system time limit"}
+  pilot_signal_codes: {TERM: 1201, QUIT: 1202, SEGV: 1203, XCPU: 1204, BUS: 1206, USR1: 1207, INT: 1208}

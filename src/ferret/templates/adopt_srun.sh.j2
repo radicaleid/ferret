@@ -1,0 +1,25 @@
+#!/bin/bash
+# ferret adopt: stand-in for `srun` inside the job. The IRI already started this script once per
+# task under srun (SLURM_PROCID is set), so `srun [options] command` here just runs the command;
+# a real nested srun would wait for CPUs the task already holds. `-l/--label` still prefixes each
+# output line with the task number, as srun does.
+label=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --) shift; break ;;
+        -l|--label) label=1; shift ;;
+        --*=*) shift ;;
+{% for opt in value_long %}
+        {{ opt }}) shift 2 ;;
+{% endfor %}
+        -[{{ value_short }}]) shift 2 ;;
+        -*) shift ;;                       # a flag, or a short option with its value attached
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || { echo "[ferret srun stand-in] no command given" >&2; exit 2; }
+if [ "$label" = 1 ] && [ "${FERRET_LABEL_OUTPUT:-0}" != 1 ]; then   # Ferret already stamps each line
+    "$@" 2>&1 | sed -u "s/^/${SLURM_PROCID:-0}: /"
+    exit "${PIPESTATUS[0]}"
+fi
+exec "$@"

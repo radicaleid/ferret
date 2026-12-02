@@ -1,0 +1,812 @@
+#!/bin/bash
+{% if sched == 'slurm' %}
+#SBATCH -N 1
+{% if queue %}
+#SBATCH -q {{ queue }}
+{% endif %}
+#SBATCH -t 00:30:00
+#SBATCH --ntasks-per-node=1
+{% if cores %}
+#SBATCH -c {{ cores }}
+{% endif %}
+{% for key, value in extra_directives.items() %}
+#SBATCH --{{ key }}={{ value }}
+{% endfor %}
+{% else %}
+#PBS -l select=1{% if system %}:system={{ system }}{% endif %}
+
+#PBS -l walltime=00:30:00
+{% if queue %}
+#PBS -q {{ queue }}
+{% endif %}
+{% for key, value in attrs.items() %}
+#PBS -l {{ key }}={{ value }}
+{% endfor %}
+{% endif %}
+# =====================================================================================
+# Ferret's ready-made batch script for {{ site_name }} ({{ sched }}), generated from the site
+# profile by ferret {{ version }}. `ferret adopt` submits it for a plain script (one that neither
+# submits jobs nor has #SBATCH/#PBS lines), as if you had typed
+#     {{ 'sbatch' if sched == 'slurm' else 'qsub' }} <this file> <your script> [args]
+# The directives above are defaults: change them per job with --set resources.<key>=... (n_node,
+# n_task_per_node, queue, walltime, ...), or keep an edited copy (`ferret adopt batch -o FILE`)
+# and pass it with --batch FILE.
+#
+# It gives your script the site's network settings{% if preset_names %} and the environment of the preset(s)
+# {{ preset_names | join(', ') }} (ferret/presets/){% endif %}, and runs it unchanged.
+#   FERRET_CONTAINER       the image to run your script in{% if default_container %} (default here: {{ default_container }}{% if container_why %}, {{ container_why }}{% endif %}){% endif %};
+#                          '' or none = run on the node itself{% if native_probe %} (needs {{ native_probe }} on the node){% endif %}
+{% for short, image in container_aliases.items() %}
+#                          {{ short }} = {{ image }}
+{% endfor %}
+#                          any other value = an image path or URI (docker://..., *.sif)
+#   FERRET_CONTAINER_BINDS extra directories to mount, comma separated (default {{ (alrb.mounts if alrb else binds) | join(',') or 'none' }})
+{% if alrb %}
+#   FERRET_CONTAINER_ENTER alrb (default: setupATLAS -c, the ATLAS way) | apptainer (apptainer exec)
+#   FERRET_CONTAINER_SWTYPE ALRB's --swtype: apptainer | podman | shifter (default {{ alrb.swtype or 'apptainer' }})
+{% endif %}
+# `ferret adopt --container X --bind B{% if alrb %} --swtype S{% endif %}` sets these for you; --preset picks the presets.
+# =====================================================================================
+set -o pipefail
+payload="$1"; shift || true
+[ -n "$payload" ] && [ -f "$payload" ] || { echo "[ferret batch] usage: $0 <script> [args]; got '$payload'" >&2; exit 2; }
+RUN_DIR="${FERRET_RUN_DIR:-$PWD}"
+# Ferret's own files (helper scripts per node, marks): one directory, removed by the job script at the
+# end unless something failed (jobscript.SCRATCH_DIR). Set here too, for a run by hand.
+SCRATCH="${FERRET_SCRATCH:-$RUN_DIR/.ferret}"
+export FERRET_SCRATCH="$SCRATCH"
+mkdir -p "$SCRATCH"
+# ---- the layout: one leader per node, its tasks side by side ------------------------------------
+# This script runs once per node (the "node leader"). The leader prepares the node on the host (its
+# record, a TMPDIR the container can see), enters the container once (one apptainer start, one
+# /cvmfs mount per node), and inside it starts the node's FERRET_N_TASK_PER_NODE tasks side by side
+# (the task starter below). Task numbers: FERRET_TASK = node x tasks per node + local number.
+# Each task writes "<task> <exit code>" to done.txt; the job script's task 0 waits for them all,
+# packs the record and results, and returns the code of the first task (in task order) that failed.
+FERRET_N_NODE="${FERRET_N_NODE:-1}" FERRET_N_TASK_PER_NODE="${FERRET_N_TASK_PER_NODE:-1}"
+export FERRET_N_NODE FERRET_N_TASK_PER_NODE FERRET_N_TASK=$(( FERRET_N_NODE * FERRET_N_TASK_PER_NODE ))
+DONE_FILE="$SCRATCH/done.txt"
+# the node this leader runs on: the launcher's number for it (one copy per node), else the job script's
+FERRET_NODE="${FERRET_NODE:-${SLURM_NODEID:-0}}"
+RANK=$FERRET_NODE                         # names this leader's helper files (one set per node)
+# pilot-wrapper style lines; when Ferret already stamps the job's output, only the label is added
+log() {
+{% if not log_ferret %}
+    case "$*" in ERROR*) ;; *) return 0 ;; esac         # outputs: log.ferret off (ERROR lines still go out)
+{% endif %}
+    if [ "${FERRET_LABEL_OUTPUT:-0}" = 1 ]; then echo "[ferret batch] $*" >&2
+    else echo "$(date -u '+%Y-%m-%d %H:%M:%S,%3N') [ferret batch node $RANK] $*" >&2; fi
+}
+note_missing_ends() {   # <first task> <last task> <exit code>: a line for each task that wrote none
+    local t
+    for (( t = $1; t <= $2; t++ )); do
+        grep -q "^$t " "$DONE_FILE" 2>/dev/null || echo "$t $3" >> "$DONE_FILE"
+    done
+}
+first_failure() {       # the exit code of the first task (in task order) that failed; 0 if none did
+    awk '$2 != 0' "$DONE_FILE" 2>/dev/null | sort -n | awk 'NR == 1 { print $2 } END { if (NR == 0) print 0 }'
+}
+{% if launch %}
+
+# ---- several nodes: the IRI starts this script once, on the first node, so it starts one leader per
+# ---- node with the site's launcher (site profile: software.launch_nodes) ----
+find_launcher() {   # {{ launcher }} on the PATH; else the profile's launch_paths, then launch_module_sets
+    command -v {{ launcher }} >/dev/null 2>&1 && return 0
+    local d
+{% for path in launch_paths %}
+    for d in {{ path }}; do [ -x "$d/{{ launcher }}" ] && { export PATH="$d:$PATH"; return 0; }; done
+{% endfor %}
+{% if launch_module_sets %}
+    command -v module >/dev/null 2>&1 || { . /etc/profile >/dev/null 2>&1; }
+{% for set in launch_module_sets %}
+    { {% for m in set %}module {{ m }} >/dev/null 2>&1; {% endfor %}} ; command -v {{ launcher }} >/dev/null 2>&1 && return 0
+{% endfor %}
+{% endif %}
+    return 1
+}
+if [ -z "${FERRET_LAUNCHED:-}" ] && [ "$FERRET_N_NODE" -gt 1 ]; then
+    if ! find_launcher; then
+        log "ERROR: {{ launcher }} not found (PATH{% if launch_paths %}, {{ launch_paths | join(', ') }}{% endif %}{% for set in launch_module_sets %}, module {{ set | join('; module ') }}{% endfor %}); cannot start $FERRET_N_TASK tasks on $FERRET_N_NODE nodes. Set software.launch_paths or launch_module_sets in the site profile"
+        note_missing_ends 0 $(( FERRET_N_TASK - 1 )) {{ job_exit.no_launcher }}
+        exit {{ job_exit.no_launcher }}
+    fi
+    log "launcher: $(command -v {{ launcher }})"
+    launch=({{ launch }})
+    log "starting $FERRET_N_NODE node leaders ($FERRET_N_TASK tasks, $FERRET_N_TASK_PER_NODE per node): ${launch[*]}"
+    "${launch[@]}" env FERRET_LAUNCHED=1 bash "$0" "$payload" "$@"
+    rc=$?
+    # leaders end with 0 (so the launcher never stops the others); a failed launch leaves tasks unreported
+    [ "$rc" = 0 ] || note_missing_ends 0 $(( FERRET_N_TASK - 1 )) "$rc"
+    rc=$(first_failure)
+    log "all $FERRET_N_NODE node leaders ended: exit code $rc"
+    exit "$rc"
+fi
+if [ -n "${FERRET_LAUNCHED:-}" ]; then        # one of the leaders: the launcher numbers them 0..nodes-1
+    FERRET_NODE="${PALS_RANKID:-${PMI_RANK:-${OMPI_COMM_WORLD_RANK:-0}}}"
+    RANK=$FERRET_NODE
+fi
+{% endif %}
+export FERRET_NODE
+# A walltime signal goes to every process of the job: the tasks end with it and note their codes.
+# The leader stays to note the codes of tasks that never started, and to end as it should.
+trap 'log "told to stop (SIGTERM); the tasks are told too"' TERM
+FIRST_TASK=$(( FERRET_NODE * FERRET_N_TASK_PER_NODE ))
+LAST_TASK=$(( FIRST_TASK + FERRET_N_TASK_PER_NODE - 1 ))
+{% if record_nodes %}
+
+# The job script records the first node's hardware; every other leader records its own node
+# (outputs: record.nodes; Crux 2026-11-28: the record had one node of two).
+if [ "$FERRET_NODE" != 0 ] && [ -f "$RUN_DIR/ferret_record.sh" ] \
+   && [ ! -f "$SCRATCH/jobinfo/nodes/$(hostname -s).txt" ]; then
+    ( . "$RUN_DIR/ferret_record.sh" && collect_node ) >/dev/null 2>&1 || log "could not record node $(hostname -s)"
+fi
+{% endif %}
+
+# ---- TMPDIR: one the container can see -----------------------------------------------------------
+# Crux 2026-11-30 (job 382015): PALS sets TMPDIR=/var/run/palsd/<id>/tmp, which is not inside the
+# container, so cvmfsexec wrote its helper files to / ("Read-only file system"). A TMPDIR that is
+# missing, not writable, or under /var/run or /run is replaced by the site's (software.tmpdir); each
+# task then gets its own folder under it (the task starter below).
+case "${TMPDIR:-}" in
+    ""|/var/run/*|/run/*) tmp_ok=0 ;;
+    *) [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] && tmp_ok=1 || tmp_ok=0 ;;
+esac
+if [ "$tmp_ok" = 0 ]; then
+    tmp_was="${TMPDIR:-unset}"
+    export TMPDIR="{{ tmpdir }}"
+    mkdir -p "$TMPDIR" || { log "ERROR: cannot create TMPDIR $TMPDIR"; note_missing_ends $FIRST_TASK $LAST_TASK {{ job_exit.no_tmpdir }}; exit {{ job_exit.no_tmpdir }}; }
+    log "TMPDIR: $tmp_was is not usable here; using $TMPDIR"
+fi
+
+# ---- the job's memory cgroup on this node, as the tasks will see it -------------------------------
+JOB_CGROUP=""
+{% if job_cgroup %}
+JOB_CGROUP="{{ job_cgroup }}"                 # site profile: software.job_cgroup
+if [ -d "$JOB_CGROUP" ]; then JOB_CGROUP_SEEN=yes; else JOB_CGROUP_SEEN=no; fi
+{% else %}
+JOB_CGROUP_SEEN=unknown
+{% endif %}
+
+# ---- site network -------------------------------------------------------------------
+# proxy_env [<step>]: (re)export the site's proxy variables. Called again after the steps that load
+# the host's modules or profile (find_apptainer): on Crux 2026-12-01 (job 382168) the lower-case
+# http_proxy/https_proxy were gone by the time cvmfsexec started (HTTP_PROXY was still set), so
+# cvmfs went DIRECT, the first mount failed after 2 minutes (exit 16) and the retry cost 3 more.
+proxy_env() {
+{% if proxy %}
+    if [ -n "${1:-}" ] && { [ "${http_proxy:-}" != "{{ proxy }}" ] || [ "${https_proxy:-}" != "{{ proxy }}" ]; }; then
+        log "network: http_proxy=${http_proxy:-unset} https_proxy=${https_proxy:-unset} after $1; set again to {{ proxy }}"
+    fi
+{% for v in proxy_vars %}
+    export {{ v }}="{{ proxy }}"
+{% endfor %}
+{% endif %}
+    return 0
+}
+proxy_env
+log "network: http_proxy=${http_proxy:-none} https_proxy=${https_proxy:-none} no_proxy=${no_proxy:-${NO_PROXY:-none}} on $(hostname)"
+{% if preset_env %}
+# ---- preset environment ({{ preset_names | join(', ') }}); values already set in the job win -----
+{% for key, value in preset_env.items() %}
+export {{ key }}="${ {{- key }}:-{{ value }}}"
+{% endfor %}
+{% endif %}
+
+{% if login_env %}
+# ---- lines every bash of the job reads first (BASH_ENV): a batch shell has no aliases, no ~/.bashrc
+LOGIN_ENV="$SCRATCH/login_env.$RANK.sh"
+cat > "$LOGIN_ENV" <<'LOGIN'
+{{ login_env }}LOGIN
+{% else %}
+LOGIN_ENV=""
+{% endif %}
+# How the script starts: FERRET_INTERPRETER when set (`ferret adopt --interpreter "python3 -u"`);
+# else a bash/sh #! line -> bash (with BASH_ENV); another #! line -> that interpreter; no #! line ->
+# by its extension ({% for ext, cmd in interpreters.items() %}{{ ext }} {{ cmd }}, {% endfor %}else bash).
+# 2026-11-26: a .py without a #! line was run by bash.
+first_line="$(head -c 200 "$payload" | head -n 1)"
+if [ -n "${FERRET_INTERPRETER:-}" ]; then
+    read -r -a SCRIPT <<< "$FERRET_INTERPRETER"; SCRIPT+=("$payload" "$@")
+else
+    case "$first_line" in
+        "#!"*bash*|"#!"*/sh*|"#!"*" sh"*) SCRIPT=(bash "$payload" "$@") ;;
+        "#!"*) chmod u+x "$payload" 2>/dev/null; SCRIPT=("$payload" "$@") ;;
+        *) case "$payload" in
+{% for ext, cmd in interpreters.items() %}
+               *{{ ext }}) SCRIPT=({{ cmd }} "$payload" "$@") ;;
+{% endfor %}
+               *) SCRIPT=(bash "$payload" "$@") ;;
+           esac ;;
+    esac
+fi
+RUN=(env ${LOGIN_ENV:+BASH_ENV="$LOGIN_ENV"} "${SCRIPT[@]}")
+
+# ---- the site's network inside the container ----------------------------------------------------
+# Sourced by every task before it starts and again after the --setup lines, right before the
+# script: the proxy variables (site profile network.proxy_vars) and the Frontier servers the job
+# started with (FRONTIER_SERVER; the atlas preset takes it from network.frontier_server), in case a
+# setup (an ATLAS release setup, say) changed them. Each change is said in the task's log.
+NETWORK_FILE="$SCRATCH/network.$RANK.sh"
+{
+    echo "# written by $0: the site's network, for inside the container"
+{% if proxy %}
+{% for v in proxy_vars %}
+    echo '[ "${ {{- v }}:-}" = "{{ proxy }}" ] || { [ -n "${FERRET_NETWORK_SAY:-}" ] && echo "[ferret batch] {{ v }}=${ {{- v }}:-unset} $FERRET_NETWORK_SAY; set again to {{ proxy }}" >&2; }'
+    echo 'export {{ v }}="{{ proxy }}"'
+{% endfor %}
+{% endif %}
+    if [ -n "${FRONTIER_SERVER:-}" ]; then
+        printf 'frontier=%q\n' "$FRONTIER_SERVER"
+        echo '[ "${FRONTIER_SERVER:-}" = "$frontier" ] || { [ -n "${FERRET_NETWORK_SAY:-}" ] && echo "[ferret batch] FRONTIER_SERVER=${FRONTIER_SERVER:-unset} $FERRET_NETWORK_SAY; set again to $frontier" >&2; }'
+        echo 'export FRONTIER_SERVER="$frontier"; unset frontier'
+    fi
+} > "$NETWORK_FILE"
+{% if proxy %}
+log "network inside the container: {{ proxy_vars | join(', ') }}={{ proxy }}${FRONTIER_SERVER:+; FRONTIER_SERVER=$FRONTIER_SERVER}"
+{% else %}
+[ -n "${FRONTIER_SERVER:-}" ] && log "network inside the container: FRONTIER_SERVER=$FRONTIER_SERVER"
+{% endif %}
+
+# ---- setup commands before the script (FERRET_SETUP, one per line; `ferret adopt --setup CMD`) -----
+# They run where the script runs (inside the container), in the shell that then starts the script,
+# one line at a time, so an alias one line defines works from the next line on (a software setup,
+# then the release). If one fails, the script does not run.
+if [ -n "${FERRET_SETUP:-}" ]; then
+    setup_file="$SCRATCH/setup.$RANK.sh"
+    {
+        echo '#!/bin/bash'
+        echo "# written by $0: the job's setup commands, then its script"
+        echo 'shopt -s expand_aliases'
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            printf '%s\n' "$line"
+            printf 'rc=$?; [ $rc = 0 ] || { echo "[ferret batch] setup command failed (exit $rc): "%q >&2; exit {{ job_exit.setup_failed }}; }\n' "$line"
+        done <<< "$FERRET_SETUP"
+        # the setup may have changed the proxy or Frontier settings: the site's again, said if so
+        printf 'FERRET_NETWORK_SAY="after the setup" . %q; unset FERRET_NETWORK_SAY\n' "$NETWORK_FILE"
+        printf 'exec'; printf ' %q' "${SCRIPT[@]}"; echo     # BASH_ENV is set for this shell and the script
+    } > "$setup_file"
+    log "setup before the script: $(grep -v -e '^#' -e '^shopt' -e '^rc=' -e '^exec' -e '^FERRET_NETWORK_SAY=' "$setup_file" | paste -sd ';' -)"
+    RUN=(env ${LOGIN_ENV:+BASH_ENV="$LOGIN_ENV"} bash "$setup_file")
+fi
+
+# ---- the task starter: this node's tasks, side by side, inside the container ----------------------
+# Written here, run where the script runs (in the container, after the one /cvmfs mount). For each
+# of the node's tasks it sets FERRET_TASK, FERRET_LOCAL_TASK, a TMPDIR of its own and its working
+# directory FERRET_TASK_DIR (task_<N>/work/ with outputs tasks.dir=own, the default), pins the task
+# to its own CPUs when the job asks for n_cpu_per_task (taskset, over the CPUs this node allows),
+# measures it (outputs: record.usage), and writes "<task> <exit code>" to done.txt when it ends.
+# With several tasks in the job each line of output starts with "<task>{{ task_sep }}" (the job script's
+# stamping turns that into [task N]). Signals (walltime) go on to every task.
+STARTER="$SCRATCH/tasks.$RANK.sh"
+{
+    echo '#!/bin/bash'
+    echo "# written by $0 on $(hostname -s): the tasks of node $FERRET_NODE"
+    printf 'FIRST_TASK=%q PER_NODE=%q N_TASK=%q CPUS_PER_TASK=%q SEP=%q\n' \
+        "$FIRST_TASK" "$FERRET_N_TASK_PER_NODE" "$FERRET_N_TASK" "${FERRET_N_CPU_PER_TASK:-}" {{ task_sep | tojson }}
+    printf 'DONE_FILE=%q JOBINFO=%q MEASURE=%q CGROUPS=%q JOB_CGROUP=%q JOB_CGROUP_SEEN=%q\n' \
+        "$DONE_FILE" "$SCRATCH/jobinfo" {{ 1 if record_usage else 0 }} {{ 1 if record_nodes else 0 }} "$JOB_CGROUP" "$JOB_CGROUP_SEEN"
+    printf 'NETWORK_FILE=%q\n' "$NETWORK_FILE"
+    printf 'OWN_DIR=%q DIR_PREFIX=%q WORK_DIR=%q TASK_LOG=%q SCRATCH_NAME=%q\n' {{ 1 if task_own_dir else 0 }} \
+        {{ tasks.folder | tojson }} {{ tasks.work_dir | tojson }} {{ tasks.log | tojson }} {{ scratch_dir | tojson }}
+    # walltime_stop (the job script's FERRET_STOP_*): when and how this node's tasks are stopped
+    printf 'STOP_AT=%q STOP_SIGNAL=%q STOP_GRACE_S=%q STOP_REASON=%q\n' "${FERRET_STOP_AT:-}" \
+        "${FERRET_STOP_SIGNAL:-TERM}" "${FERRET_STOP_GRACE_S:-60}" "${FERRET_STOP_REASON:-}"
+    printf 'NO_LINKS=('; printf ' %q' {% for g in tasks.no_links %}{{ g | tojson }} {% endfor %}; echo ' )'   # globs
+    printf 'RUN=('; printf ' %q' "${RUN[@]}"; echo ' )'
+    cat <<'TASKS'
+allowed_cpus() {    # the CPUs this process may use, one per line ("0-3,8" -> 0 1 2 3 8)
+    local list part
+    list=$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status 2>/dev/null)
+    for part in ${list//,/ }; do
+        case "$part" in *-*) seq "${part%-*}" "${part#*-}" ;; *) echo "$part" ;; esac
+    done
+}
+# record.usage: a small python3 parent waits for the task, then appends one line to usage.tsv:
+#   task  host  exit_code  wall_s  cpu_user_s  cpu_sys_s  max_process_rss_kb  blocks_in  blocks_out
+# (the operating system's count for the task and everything it started; max_process_rss_kb is the
+# largest single process, not a sum; blocks are 512 bytes of storage I/O as the kernel counts it).
+MEASURE_PY='
+import os, resource, signal, socket, subprocess, sys, time
+out, task, command = sys.argv[1], sys.argv[2], sys.argv[3:]
+start, child = time.time(), None
+def forward(sig, _frame):             # set before the task starts: a signal never finds this parent unprepared
+    try:
+        if child:
+            child.send_signal(sig)
+    except ProcessLookupError:
+        pass
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGUSR1, signal.SIGUSR2):
+    signal.signal(sig, forward)
+child = subprocess.Popen(command)
+rc = child.wait()
+rc = rc if rc >= 0 else 128 - rc            # killed by a signal: 128 + its number, as bash says
+used = resource.getrusage(resource.RUSAGE_CHILDREN)
+row = (task, socket.gethostname().split(".")[0], rc, round(time.time() - start, 3), round(used.ru_utime, 3),
+       round(used.ru_stime, 3), used.ru_maxrss, used.ru_inblock, used.ru_oublock)
+try:
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "a") as f:
+        f.write("\t".join(map(str, row)) + "\n")
+except OSError:
+    pass
+sys.exit(rc)
+'
+if [ "$MEASURE" = 1 ] && ! command -v python3 >/dev/null 2>&1; then
+    echo "[ferret batch] no python3 where the script runs: the tasks are not measured (record.usage)" >&2
+    MEASURE=0
+fi
+CPUS=()
+if [ -n "$CPUS_PER_TASK" ] && [ "$PER_NODE" -gt 1 ]; then
+    mapfile -t CPUS < <(allowed_cpus)
+    if ! command -v taskset >/dev/null 2>&1 || [ "${#CPUS[@]}" -lt $(( PER_NODE * CPUS_PER_TASK )) ]; then
+        echo "[ferret batch] tasks not pinned: no taskset, or ${#CPUS[@]} CPUs for $PER_NODE x $CPUS_PER_TASK" >&2
+        CPUS=()
+    fi
+fi
+BASE_TMP="${TMPDIR:-/tmp}"
+# Several tasks: each task gets a folder of its own, <folder><N>/ in the working directory (outputs
+# `tasks:` settings, folder name and all). It holds the task's log (the script's stdout and stderr,
+# also shown in the job's output with the task's number) and, with tasks.dir=own (the default), the
+# folder the script runs in (`work_dir`), with links to the files of the working directory at the
+# start (the script, uploaded inputs; not Ferret's or GlobusIRI's own files: `no_links`). A script
+# written for one copy, like an ATLAS test, then finds its inputs and its copies do not overwrite
+# each other's files. Links, not copies: read the inputs, do not write to them. results.tgz takes
+# the files the tasks write, not the links.
+START_FILES=()
+if [ "$N_TASK" -gt 1 ] && [ "$OWN_DIR" = 1 ]; then
+    for f in * .[!.]* ..?*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue                  # an unmatched pattern
+        case "$f" in "$SCRATCH_NAME"|"$DIR_PREFIX"[0-9]*) continue ;; esac
+        skip=0
+        for g in "${NO_LINKS[@]}"; do [[ "$f" == $g ]] && { skip=1; break; }; done
+        [ "$skip" = 1 ] || START_FILES+=("$PWD/$f")
+    done
+fi
+task_folders() {    # <task>: make the task's folder (and, tasks.dir=own with several tasks, its work
+    # folder with the links; a single task runs in the working directory, its log in task_0/)
+    local top="$PWD/$DIR_PREFIX$1" f
+    TASK_TOP="$top" TASK_WORK=""
+    mkdir -p "$top" || return 1
+    [ "$OWN_DIR" = 1 ] && [ "$N_TASK" -gt 1 ] || return 0       # the script runs here, in $PWD
+    TASK_WORK="$top${WORK_DIR:+/$WORK_DIR}"
+    mkdir -p "$TASK_WORK" || return 1
+    for f in "${START_FILES[@]}"; do
+        [ -e "$TASK_WORK/${f##*/}" ] || [ -L "$TASK_WORK/${f##*/}" ] || ln -s "$f" "$TASK_WORK/" 2>/dev/null
+    done
+}
+show_log() {        # <task> <log> <pid>: the log, as it grows, on the job's output (with the task's
+    # number when the job has several); ends once the task (pid) has ended. Ignores the walltime
+    # signal, so the last lines get through.
+    trap '' TERM INT HUP
+    if [ "$N_TASK" -gt 1 ]; then tail -n +1 -F --pid="$3" "$2" 2>/dev/null | sed -u "s/^/$1$SEP/"
+    else tail -n +1 -F --pid="$3" "$2" 2>/dev/null; fi
+}
+start_task() {      # <local number>: one task in the background
+    local i=$1 task=$(( FIRST_TASK + $1 )) cmd=("${RUN[@]}") mine
+    if [ "${#CPUS[@]}" -gt 0 ]; then
+        mine=$(IFS=,; echo "${CPUS[*]:$(( i * CPUS_PER_TASK )):$CPUS_PER_TASK}")
+        cmd=(taskset -c "$mine" "${cmd[@]}")
+    fi
+    [ "$MEASURE" = 1 ] && cmd=(python3 -c "$MEASURE_PY" "$JOBINFO/usage.tsv" "$task" "${cmd[@]}")
+    if [ "$CGROUPS" = 1 ] && [ -d "$JOBINFO" ]; then    # the task's memory cgroup (record.nodes; one line per task)
+        printf '%s\t%s\t%s\t%s\t%s\n' "$task" "$(hostname -s)" "$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -n 1)" \
+            "${JOB_CGROUP:--}" "$JOB_CGROUP_SEEN" >> "$JOBINFO/task_cgroups.tsv" 2>/dev/null
+    fi
+    (
+        tpid=""
+        # outlive the task, to note its code; a walltime signal goes on to all of the task's processes
+        trap '[ -n "$tpid" ] && kill -TERM -- "-$tpid" "$tpid" 2>/dev/null' TERM INT HUP
+        export FERRET_TASK=$task FERRET_LOCAL_TASK=$i TMPDIR="$BASE_TMP/ferret_task$task"
+        mkdir -p "$TMPDIR"
+        # Each task runs in a session of its own (setsid), so it and everything it starts can be
+        # signalled together (walltime_stop), and what it leaves running when it ends is stopped here.
+        # Every task writes to its log file, task_<N>/script.log, not to a pipe: it can be followed
+        # during the job (tail -f; no ssh to the node needed), and a leftover process cannot hold the
+        # job's output open (the job would not end). The job's output shows the same lines. One task
+        # in the job: it runs in the working directory, its lines without a task number.
+        if ! task_folders "$task"; then
+            echo "[ferret batch] task $task: cannot make $PWD/$DIR_PREFIX$task" >&2
+            echo "$task {{ job_exit.no_job_dir }}" >> "$DONE_FILE"; exit {{ job_exit.no_job_dir }}
+        fi
+        log="$TASK_TOP/$TASK_LOG"
+        [ -n "$TASK_WORK" ] && cd "$TASK_WORK"
+        export FERRET_TASK_DIR="$PWD" FERRET_TASK_LOG="$log"
+        [ -f "$NETWORK_FILE" ] && . "$NETWORK_FILE"     # the site's proxy and Frontier settings, for this task
+        $SETSID "${cmd[@]}" > "$log" 2>&1 < /dev/null &
+        tpid=$!
+        show_log "$task" "$log" "$tpid" &
+        shown=$!
+        echo "$tpid" > "$PID_DIR/task.$task"   # for the walltime stop
+        while :; do                     # a trapped signal ends `wait` early: wait again
+            wait "$tpid"; rc=$?
+            kill -0 "$tpid" 2>/dev/null || break
+        done
+        [ -n "$shown" ] && wait "$shown" 2>/dev/null
+        if [ -n "$SETSID" ] && kill -0 -- "-$tpid" 2>/dev/null; then
+            echo "[ferret batch] task $task: stopping what it left running ($(ps -o pid=,comm= -g "$tpid" 2>/dev/null | tr -s ' \n' ' '))" >&2
+            kill -TERM -- "-$tpid" 2>/dev/null; sleep 2; kill -KILL -- "-$tpid" 2>/dev/null
+        fi
+        rm -f "$PID_DIR/task.$task"
+        rm -rf "$TMPDIR" 2>/dev/null
+        echo "$task $rc" >> "$DONE_FILE"
+        exit "$rc"
+    ) &
+    PIDS+=($!)
+}
+SETSID=""; command -v setsid >/dev/null 2>&1 && SETSID=setsid
+PID_DIR="${DONE_FILE%/*}/task_pids"; mkdir -p "$PID_DIR"
+# walltime_stop: at STOP_AT, send STOP_SIGNAL to every task of this node and all it started, note
+# the stop in the job record (jobinfo/stop.txt), and SIGKILL what is left STOP_GRACE_S later. The
+# rest of the walltime goes to the end of the job: codes, record, archives, then GlobusIRI's download.
+nap() {             # sleep <s> that ends at once when the watch is told to go (its sleep must not linger)
+    sleep "$1" & NAP=$!
+    wait "$NAP"
+}
+stop_watch() {
+    local now left t pid
+    trap '[ -n "$NAP" ] && kill "$NAP" 2>/dev/null; exit 0' TERM
+    now=$(date +%s); left=$(( STOP_AT - now ))
+    [ "$left" -gt 0 ] && nap "$left"
+    echo "[ferret batch] node tasks $FIRST_TASK..$(( FIRST_TASK + PER_NODE - 1 )): the walltime ends soon: stopping them with SIG$STOP_SIGNAL${STOP_REASON:+ ($STOP_REASON)}" >&2
+    [ -d "$JOBINFO" ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" "$STOP_SIGNAL" \
+        "$STOP_REASON" "$FIRST_TASK-$(( FIRST_TASK + PER_NODE - 1 ))" >> "$JOBINFO/stop.tsv" 2>/dev/null
+    for t in "$PID_DIR"/task.*; do
+        [ -f "$t" ] || continue
+        pid=$(cat "$t" 2>/dev/null) || continue
+        kill -"$STOP_SIGNAL" -- "-$pid" "$pid" 2>/dev/null
+    done
+    nap "$STOP_GRACE_S"
+    for t in "$PID_DIR"/task.*; do
+        [ -f "$t" ] || continue
+        pid=$(cat "$t" 2>/dev/null) || continue
+        echo "[ferret batch] task ${t##*.}: still running $STOP_GRACE_S s after SIG$STOP_SIGNAL: SIGKILL" >&2
+        kill -KILL -- "-$pid" "$pid" 2>/dev/null
+    done
+}
+PIDS=()
+trap 'kill -TERM "${PIDS[@]}" 2>/dev/null' TERM INT HUP
+for (( i = 0; i < PER_NODE; i++ )); do start_task "$i"; done
+WATCH=""
+if [ -n "$STOP_AT" ]; then stop_watch & WATCH=$!; fi
+first_rc=0
+for (( i = 0; i < PER_NODE; i++ )); do
+    while :; do                         # a trapped signal ends `wait` early: wait again
+        wait "${PIDS[$i]}"; rc=$?
+        kill -0 "${PIDS[$i]}" 2>/dev/null || break
+    done
+    [ "$first_rc" = 0 ] && first_rc=$rc
+done
+[ -n "$WATCH" ] && kill "$WATCH" 2>/dev/null        # the tasks ended first: no stop needed
+exit "$first_rc"
+TASKS
+} > "$STARTER"
+chmod +x "$STARTER"
+[ "$FERRET_N_TASK_PER_NODE" -gt 1 ] && log "node $FERRET_NODE: tasks $FIRST_TASK..$LAST_TASK side by side${FERRET_N_CPU_PER_TASK:+, $FERRET_N_CPU_PER_TASK CPUs each}"
+RUN=(bash "$STARTER")
+
+# ---- where the script runs: on the node, in an image (apptainer exec), or through ALRB ----------
+container="${FERRET_CONTAINER-{{ default_container }}}"
+[ "$container" = none ] && container=""
+IFS=, read -r -a extra <<< "${FERRET_CONTAINER_BINDS-{{ (alrb.mounts if alrb else binds) | join(',') }}}"
+
+# --record: how the script was run, for the job record. jobinfo.sh looks at the node before this
+# script chooses a runtime (Crux loads apptainer from a module, ALRB brings its own), so the runtime
+# is written down here, where it is known. The first node only; nothing is written without --record.
+INFO_FILE="$SCRATCH/jobinfo/host.txt"            # sections, as ferret_record.sh writes them
+record_container() {    # record_container <entered: none|apptainer|cvmfsexec|alrb> [key=value ...]
+{% if not record_container %}
+    return 0                                            # outputs: record.container off
+{% endif %}
+    [ "$RANK" = 0 ] && [ -d "$SCRATCH/jobinfo" ] || return 0
+    local exe
+    {
+        echo "=== container.txt ==="
+        echo "entered: $1"; shift
+        printf '%s\n' "$@" | sed 's/=/: /'
+        exe="$(command -v apptainer || command -v singularity)"
+        [ -n "$exe" ] && echo "runtime: $exe ($("$exe" --version 2>&1 | head -n 1))"
+    } >> "$INFO_FILE" 2>&1 || true
+}
+
+# The same, seen from inside the container (image and runtime variables, whichever way it was entered).
+{% if record_container %}
+INSIDE_LINES='[ "${FERRET_NODE:-0}" = 0 ] && [ -d "$FERRET_SCRATCH/jobinfo" ] && { echo "=== container_inside.txt ==="; grep -h PRETTY_NAME /etc/os-release; env | grep -E "^(APPTAINER|SINGULARITY|ALRB_CONT|PODMAN|SHIFTER)[A-Z_]*=" | grep -v -i -E "TOKEN|SECRET|PASSW|KEY|COOKIE|CRED|AUTH" | sort; } >> "$FERRET_SCRATCH/jobinfo/host.txt" 2>/dev/null'
+{% else %}
+INSIDE_LINES=':'
+{% endif %}
+
+run_on_node() {
+{% if native_probe %}
+    [ -d {{ native_probe }} ] || { log "ERROR: no {{ native_probe }} on $(hostname) (needed by the preset); set FERRET_CONTAINER (--container)"; return {{ job_exit.no_cvmfs }}; }
+{% endif %}
+    log "node $RANK: $payload on $(hostname), no container"
+    record_container none
+    "${RUN[@]}"
+}
+
+find_apptainer() {
+    command -v apptainer >/dev/null 2>&1 && return 0
+{% for path in apptainer_paths %}
+    [ -x "{{ path }}/apptainer" ] && export PATH="{{ path }}:$PATH" && return 0
+{% endfor %}
+{% if module_sets %}
+    command -v module >/dev/null 2>&1 || { . /etc/profile >/dev/null 2>&1; }
+{% for set in module_sets %}
+    ( {% for m in set %}module {{ m }} >/dev/null 2>&1; {% endfor %}command -v apptainer ) >/dev/null 2>&1 && { {% for m in set %}module {{ m }} >/dev/null 2>&1; {% endfor %}return 0; }
+{% endfor %}
+{% endif %}
+    command -v singularity >/dev/null 2>&1 && apptainer() { singularity "$@"; } && return 0
+    return 1
+}
+
+# The directory the script runs in, inside the container: this one (the run directory), always.
+# Without it the script starts wherever the container's entry puts it: Crux's mount_cvmfs.sh starts
+# it in the cvmfsexec scratch directory, which is removed afterwards (2026-11-26: Athena ran there,
+# failed with "Failed to initialize root file catalog", and results.tgz came back empty).
+JOB_PWD="$PWD"
+
+{% if ferret_mount %}
+# software.mount_cvmfs: ferret - the lines of the usatlas mount_cvmfs.sh, run inside the image as
+# `bash <this file> <work area> <payload>`: the self-extracting cvmfsexec (copied in as `cvmfsexec`)
+# is run directly; it unpacks itself and mounts the repositories, then runs the payload.
+MOUNT_SCRIPT="$SCRATCH/mount_cvmfs.$RANK.sh"
+cat > "$MOUNT_SCRIPT" <<'MOUNT'
+#! /bin/bash
+# written by Ferret's batch script (site profile: software.mount_cvmfs, cvmfs_server_url, cvmfs_repos, mount_env)
+jobtmp=$1
+shift
+cmd=("$@")
+{% for k, v in mount_env.items() %}
+export {{ k }}={{ v | tojson }}
+{% endfor %}
+{% if cvmfs_server_url %}
+CVMFS_SERVER_URL='{{ cvmfs_server_url }}'
+{% endif %}
+export CVMFS_REPOS="{{ cvmfs_repos | join(' ') }}"
+$jobtmp/cvmfsexec $CVMFS_REPOS -- "${cmd[@]}"
+MOUNT
+{% endif %}
+
+# Inside the container, after the mount: which server and which proxy each repository uses (the
+# extended attributes "host" and "proxy" cvmfs keeps on its mount point), with a warning when the
+# proxy is DIRECT (no proxy: Crux nodes cannot reach the servers; job 382168).
+CVMFS_CHECK="$SCRATCH/cvmfs_check.sh"
+cat > "$CVMFS_CHECK" <<'CHECK'
+# written by Ferret's batch script: the server and proxy of each CVMFS repository
+attr() { python3 -c 'import os, sys; print(os.getxattr(sys.argv[1], "user." + sys.argv[2]).decode())' "$1" "$2" 2>/dev/null; }
+for r in "${1:-/cvmfs}"/*.*/; do
+    r=${r%/}
+    h=$(attr "$r" host) || continue
+    p=$(attr "$r" proxy) || p="?"
+    warn=""
+    case "$p" in DIRECT|"") warn="  WARNING: no proxy (DIRECT)" ;; esac
+    echo "[ferret batch] cvmfs ${r##*/}: $h via ${p:-DIRECT}$warn" >&2
+done
+CHECK
+
+container_payload() {   # <file>: the script for inside the container: go to JOB_PWD, say so, run
+    {
+        echo '#!/bin/bash'
+        printf ': > %q\n' "$SCRATCH/started.$RANK"     # the container got as far as the script
+        printf 'cd %q || { echo "[ferret batch] cannot enter %s inside the container" >&2; exit {{ job_exit.no_job_dir }}; }\n' "$JOB_PWD" "$JOB_PWD"
+        echo 'echo "[ferret batch] inside the container: working directory $(pwd)" >&2'
+        echo "$INSIDE_LINES"
+{% if cvmfsexec_exe %}
+        [ "$RANK" = 0 ] && printf 'bash %q\n' "$CVMFS_CHECK"   # one node says it: they mount alike
+{% endif %}
+        printf '%q ' "${RUN[@]}"; echo
+    } > "$1" && chmod +x "$1"
+}
+
+add_bind() {            # <dir>: -B dir once, skipped when an earlier bind already covers it
+    local d=$1 b
+    [ -n "$d" ] || return 0
+    for b in "${bound[@]}"; do case "$d/" in "$b"/*) return 0 ;; esac; done
+    bound+=("$d"); binds+=(-B "$d")
+}
+
+keep_mount_logs() {     # <cvmfsexec dir> <dest>: its small text files (CVMFS client logs), for results.tgz
+    local f
+    mkdir -p "$2" || return 0
+    find "$1" -maxdepth 6 -type f \( -name '*.log' -o -name '*.txt' -o -name '*.conf' \) -size -1024k 2>/dev/null |
+        while IFS= read -r f; do cp -f "$f" "$2/$(echo "${f#$1/}" | tr '/' '_')" 2>/dev/null; done
+}
+
+mount_context() {       # <file> <command...>: what a failed mount ran with, to compare with a run by hand
+    local out=$1; shift
+    {
+        echo "# cvmfsexec mount that did not start the script: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+        echo "host: $(hostname)   user: $(id -un) ($(id -u))   HOME=$HOME   PWD=$PWD"
+        echo "command:"; printf '  %q' "$@"; echo
+        echo "fuse: $(ls -l /dev/fuse 2>&1)"
+        echo "user namespaces: max_user_namespaces=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo ?)"
+        echo "limits: $(ulimit -a 2>/dev/null | tr '\n' ';')"
+        echo "cache: $(df -h "{{ cvmfs_cache }}" 2>/dev/null | tail -n 1)"
+        echo "apptainer: $("$1" --version 2>&1 | head -n 1)"
+        echo "environment (values of names with TOKEN, SECRET, PASSWORD, KEY, CREDENTIAL or COOKIE hidden):"
+        env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|COOKIE)[^=]*)=.*/\1=<hidden>/I; s/^/  /'
+    } > "$out" 2>&1
+}
+
+probe_cvmfs_servers() { # can this node reach the CVMFS servers (through the proxy, as cvmfsexec does)?
+{% if probe_urls %}
+    command -v curl >/dev/null 2>&1 || { log "network: no curl on $(hostname) to check the CVMFS servers"; return 0; }
+    local url
+    for url in{% for u in probe_urls %} {{ u }}{% endfor %}; do
+        log "network: $url -> $(curl -s -o /dev/null --max-time 15 -w '%{http_code} in %{time_total} s' \
+            ${http_proxy:+-x "$http_proxy"} "$url" 2>&1 || echo 'no answer') (proxy ${http_proxy:-none})"
+    done
+{% else %}
+    return 0
+{% endif %}
+}
+
+run_in_apptainer() {
+    local image="$container" binds=() bound=() b
+    case "$image" in
+{% for short, image in container_aliases.items() %}
+        {{ short }}) image={{ image }} ;;
+{% endfor %}
+    esac
+    for b in "${extra[@]}" "$RUN_DIR" "$(dirname "$(readlink -f "$payload")")" "$JOB_PWD" "$TMPDIR"; do
+        add_bind "$b"
+    done
+    find_apptainer || { log "ERROR: no apptainer on $(hostname)"; return {{ job_exit.no_apptainer }}; }
+    proxy_env "finding apptainer (host modules)"     # cvmfsexec needs them on the host
+    if {% if cvmfs_probe %}[ -d {{ cvmfs_probe }} ]{% else %}true{% endif %}; then
+        log "node $RANK: $payload in $image on $(hostname)"
+        [ -d /cvmfs ] && add_bind /cvmfs
+        local inner="$SCRATCH/inner.$RANK.sh"
+        container_payload "$inner"
+        record_container apptainer "image=$image" "cvmfs=from the node"
+        apptainer exec --pwd "$JOB_PWD" "${binds[@]}" "$image" "$inner"
+        return $?
+    fi
+{% if cvmfsexec_exe %}
+    # no /cvmfs on the node: mount it inside the image with cvmfsexec (one mount per node). If the
+    # container never reaches the script (no started mark: the mount failed, e.g. cvmfsexec
+    # exit 16 "Failed to initialize root file catalog"), keep cvmfsexec's logs, check the CVMFS
+    # servers from this node, and try again the ways the site profile lists; the script's own
+    # failure is never retried.
+    local jobroot="{{ cvmfs_cache }}/$(echo "${PBS_JOBID:-${SLURM_JOB_ID:-local$$}}" | tr -cd '[:alnum:]_-')"
+    local inner="$SCRATCH/inner.$RANK.sh" started="$SCRATCH/started.$RANK" rc=1 how jobtmp
+    local exe
+    exe="$(command -v apptainer || command -v singularity)"
+    container_payload "$inner"
+    record_container cvmfsexec "image=$image" "cvmfs=mounted in the image by {{ cvmfsexec_name }}"
+    for how in first{% for r in mount_retries %} {{ r }}{% endfor %}; do
+        jobtmp="$jobroot/adopt$RANK-$how"
+        rm -rf "$jobtmp"; rm -f "$started"
+{% if ferret_mount %}
+        # as mount_cvmfs.sh: the self-extracting cvmfsexec, copied in as `cvmfsexec`, run directly
+        mkdir -p "$jobtmp" && cp -f {{ cvmfsexec_exe }} "$jobtmp/cvmfsexec" || { log "ERROR: cannot prepare $jobtmp"; return {{ job_exit.no_job_tmp }}; }
+        local mount=(bash "$MOUNT_SCRIPT" "$jobtmp")
+{% else %}
+        mkdir -p "$jobtmp" && cp -f {{ cvmfsexec_exe }} "$jobtmp/" || { log "ERROR: cannot prepare $jobtmp"; return {{ job_exit.no_job_tmp }}; }
+        local mount=({{ mount_cvmfs }} "$jobtmp" {{ cvmfsexec_name }})          # the site's mount script
+{% endif %}
+        log "node $RANK: $payload in $image with cvmfsexec on $(hostname)$([ "$how" = first ] || echo " (again: $how)")"
+        local cmd=("$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" "${mount[@]}" "$inner")
+        case "$how" in
+            first)       "${cmd[@]}" ;;
+            login)       bash -lc "$(printf '%q ' "${cmd[@]}")" ;;
+            clean_proxy) env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" \
+                             http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" \
+                             HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" "${cmd[@]}" ;;
+            clean_debug) env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" \
+                             http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" \
+                             HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
+                             "$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" bash -x "${mount[@]}" \
+                             "$inner" 2> "$RUN_DIR/cvmfs_mount_debug.$RANK.log" ;;
+        esac
+        rc=$?
+        if [ -e "$started" ]; then                       # the script ran: its exit code, no retry
+{% if mount_debug %}
+            # the CVMFS client's own logs of a mount that worked (servers, proxy, GeoAPI), as they
+            # stand at the end of the job, beside those of failed tries (log.mount_debug, full level)
+            keep_mount_logs "$jobtmp/.cvmfsexec/log" "$RUN_DIR/cvmfsexec_logs/node$RANK-$how"
+{% endif %}
+            rm -rf "$jobtmp" 2>/dev/null || true
+            return $rc
+        fi
+{% if mount_debug %}
+        keep_mount_logs "$jobtmp" "$RUN_DIR/cvmfsexec_logs/node$RANK-$how"
+        mount_context "$RUN_DIR/cvmfsexec_logs/node$RANK-$how/context.txt" "${cmd[@]}"
+{% endif %}
+        rm -rf "$jobtmp" 2>/dev/null || true
+        log "node $RANK: the container did not start the script (exit $rc): /cvmfs did not mount"
+        [ "$how" = first ] && probe_cvmfs_servers
+    done
+    log "ERROR: /cvmfs could not be mounted ({{ (['first'] + mount_retries) | length }} tries); the script did not run.{% if mount_debug %} cvmfsexec's logs: cvmfsexec_logs/ (in results.tgz){% else %} For cvmfsexec's logs, submit again with --output log.mount_debug=on{% endif %}"
+    return $rc
+{% else %}
+    log "ERROR: no /cvmfs on $(hostname) and no cvmfsexec for this site"; return {{ job_exit.no_cvmfs }}
+{% endif %}
+}
+{% if alrb %}
+
+# ALRB: setupATLAS -c <image> --swtype <runtime> -m <dir> ..., with the script as the container's
+# payload. As the PanDA pilot does, the payload is a file named in ALRB_CONT_RUNPAYLOAD (no quoting
+# through setupATLAS); it carries the variables the job needs (podman and shifter do not pass the
+# host's environment), goes to this directory and runs the script. setupATLAS runs from a file of its
+# own, so its alias is expanded (aliases defined while a script runs only apply to lines read later).
+run_with_alrb() {
+    local swtype="${FERRET_CONTAINER_SWTYPE:-{{ alrb.swtype or 'apptainer' }}}"
+    local inner="$SCRATCH/alrb_payload.$RANK.sh" outer="$SCRATCH/alrb_setup.$RANK.sh"
+    local rcfile="$SCRATCH/alrb_payload.$RANK.rc" pass='^({{ alrb.pass_env | join('|') }})$' v m
+    local mounts=() covered implicit=({{ alrb.implicit_mounts | join(' ') }})   # mounted by the site's setupATLAS itself
+    [ -f {{ alrb.setup_script }} ] || { log "ERROR: no {{ alrb.setup_script }} on $(hostname) (setupATLAS for containers)"; return {{ job_exit.no_alrb_setup }}; }
+    for m in "${extra[@]}" "$RUN_DIR" "$(dirname "$(readlink -f "$payload")")"; do
+        [ -n "$m" ] || continue
+        covered=0
+        for v in "${implicit[@]}" "${mounts[@]}"; do case "$m/" in "$v"/*) covered=1 ;; esac; done
+        [ "$covered" = 1 ] || mounts+=("$m")
+    done
+    rm -f "$rcfile"
+    # TMPDIR first, as on a login: setupATLAS -c and the script inside both use it
+    export TMPDIR="{{ alrb.tmpdir or '${TMPDIR:-/tmp}' }}"
+    mkdir -p "$TMPDIR" || { log "ERROR: cannot create TMPDIR $TMPDIR"; return {{ job_exit.no_tmpdir }}; }
+    {
+        echo '#!/bin/bash'
+        echo "# the container payload of $0 (node $RANK): the job's environment, then the script"
+        for v in $(compgen -e); do
+            case " {{ alrb_env_names | join(' ') }} ${FERRET_PASS_ENV//,/ } " in *" $v "*) ;; *) [[ $v =~ $pass ]] || continue ;; esac
+            printf 'export %s=%q\n' "$v" "${!v}"
+        done
+        printf 'cd %q || exit {{ job_exit.no_job_dir }}\n' "$JOB_PWD"
+        echo 'echo "[ferret batch] inside the container: working directory $(pwd)" >&2'
+        echo "$INSIDE_LINES"
+{% if cvmfsexec_exe %}
+        [ "$RANK" = 0 ] && printf 'bash %q\n' "$CVMFS_CHECK"   # one node says it: they mount alike
+{% endif %}
+        printf '%q ' "${RUN[@]}"; echo
+        printf 'rc=$?; echo $rc > %q; exit $rc\n' "$rcfile"
+    } > "$inner"
+    {
+        echo '#!/bin/bash'
+        echo 'shopt -s expand_aliases'
+        printf 'export TMPDIR=%q\n' "$TMPDIR"
+        printf 'export ALRB_CONT_RUNPAYLOAD=%q\n' "bash $inner"
+        printf 'source %q\n' {{ alrb.setup_script }}
+        printf 'setupATLAS -c %q --swtype %q' "$container" "$swtype"
+        for m in "${mounts[@]}"; do printf ' -m %q' "$m"; done
+{% if alrb_options %}
+        printf ' %q' {{ alrb_options }}
+{% endif %}
+        echo
+    } > "$outer"
+    log "node $RANK: $payload in $container through ALRB on $(hostname): $(tail -n 1 "$outer")"
+    record_container alrb "image=$container" "swtype=$swtype" "command=$(tail -n 1 "$outer")" \
+        "runtime_note=chosen by setupATLAS -c; see container_inside.txt and the job log"
+    bash "$outer"
+    local arc=$?
+    if [ -s "$rcfile" ]; then
+        rc=$(cat "$rcfile")
+        [ "$arc" = "$rc" ] || log "setupATLAS -c returned $arc; the script itself $rc"
+        return "$rc"
+    fi
+    log "ERROR: the script did not run in the container (setupATLAS -c returned $arc); see the lines above"
+    return $(( arc == 0 ? {{ job_exit.container_not_started }} : arc ))
+}
+{% endif %}
+
+if [ -z "$container" ]; then
+    run_on_node
+{% if alrb %}
+elif [ "${FERRET_CONTAINER_ENTER:-alrb}" = alrb ]; then
+    run_with_alrb
+{% endif %}
+else
+    run_in_apptainer
+fi
+rc=$?
+# tasks the container never started (no mount, no image, ...) get this leader's code in done.txt
+[ "$rc" = 0 ] || note_missing_ends "$FIRST_TASK" "$LAST_TASK" "$rc"
+log "node $RANK: exit code $rc"
+{% if launch %}
+# a leader started by the launcher ends with 0: a non-zero end makes the launcher stop the other
+# nodes' tasks (Crux 2026-11-30, job 382015: 143). The codes are in done.txt.
+[ -n "${FERRET_LAUNCHED:-}" ] && exit 0
+{% endif %}
+exit $rc

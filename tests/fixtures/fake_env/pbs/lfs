@@ -1,0 +1,18 @@
+#!/bin/bash
+# fake lfs: quota (-u/-p/-g), project -d, df, getstripe
+case "$1" in
+  quota)
+    kind=$2; id=$3
+    case "$kind" in -u) w=usr;; -p) w=prj;; *) w=grp;; esac
+    echo "Disk quotas for $w $id (uid 1000):"
+    echo "     Filesystem  kbytes   quota   limit   grace   files   quota   limit   grace"
+    if [ "$w" = prj ]; then
+      echo "     /lus/eagle 1073741824  0 2147483648 - 412345  0 1000000 -"
+    else
+      echo "     /lus/eagle 1048576  0       0       -   2345    0       0       -"
+    fi ;;
+  project) echo "  4242 P $3" ;;
+  df) echo "UUID 1K-blocks Used Available Use% Mounted on"; echo "eagle 100 50 50 50% /lus/eagle" ;;
+  getstripe) echo "stripe_count:  1 stripe_size:   1048576 pattern: raid0" ;;
+  *) echo "fake lfs: $*" ;;
+esac
