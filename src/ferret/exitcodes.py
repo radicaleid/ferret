@@ -48,3 +48,12 @@ def describe_job_exit(code: int) -> str | None:
         return JOB(code).name.lower().replace("_", " ")
     except ValueError:
         return None
+
+
+class ALIEN(IntEnum):
+    """Exit codes of the alien cache upkeep job (templates/ferret_cvmfs_alien.sh, its header too)."""
+    OK = 0
+    ERROR = 1                 # something failed (cannot create a folder, ...)
+    REFUSED = 2               # unsafe path, not an alien cache, bad setting: nothing changed
+    LOCKED = 3                # another upkeep job holds the folder's lock
+    PROBLEMS = 4              # check: the cache is not usable as it is (see the report's reason)

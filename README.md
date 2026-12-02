@@ -76,6 +76,7 @@ submitting it.
 | jobs | `adopt show/render/submit/batch SCRIPT [ARGS]` (alias `ferry`), `submit BUNDLE\|JOB.yaml`, `status RUN [--watch]`, `runs`, `record RUN`, `cancel RUN`, `fetch RUN` |
 | tokens | `auth refresh`, `auth status`, `auth cron show/install/status/run/remove` |
 | readiness | `vet` (alias `doctor`) |
+| CVMFS upkeep | `cvmfs alien setup/check/clean [--apply]`, `cvmfs alien report RUN` |
 
 Global options: `--site` (default `$FERRET_SITE`, else `site:` in `configs/defaults/defaults.yaml`, which ships as `crux`; change it in `user/config.yaml` with `defaults: {site: perlmutter}`), `--site-file`, `--globusiri-sites`, `--no-globusiri-sites`. The site profile's `globusiri_site` is also the GlobusIRI site a job file or token command falls back to (`$FERRET_GLOBUSIRI_SITE` overrides it).
 
@@ -334,6 +335,36 @@ It is written again when one of those changes. The Slurm field names are sacct's
 - `ferret status RUN [--watch]` makes GlobusIRI monitor passes. At the end, GlobusIRI downloads the staged-out files, and Ferret saves the IRI job report next to the run's state.
 - `ferret runs` lists the runs on this machine.
 
+## The shared CVMFS alien cache: `ferret cvmfs alien`
+
+An alien cache is one folder on the facility's shared file system that every job's CVMFS client reads from and adds to, production jobs included. Ordinary jobs never create, check or clean it. `ferret cvmfs alien` does, with one small job submitted through GlobusIRI (one node, `upkeep.walltime`, the site's default queue). Set the folder once in `user/config.yaml`:
+
+```yaml
+sites:
+  crux:
+    cvmfs:
+      cache:
+        alien:
+          dir: /lus/eagle/projects/<project>/<path>/cvmfs_alien
+          group: <the project's unix group>      # optional: setup's group (default: the parent folder's)
+          upkeep: {max_age_days: 60}             # optional: let clean remove objects unused for 60 days
+```
+
+| Command | What the job does |
+|---|---|
+| `cvmfs alien setup [--group G] [--fix-perms]` | Creates the folder (group-writable, setgid) and CVMFS's layout (`00`..`ff`, `txn/`, `quarantaine/`), then checks it. Safe to repeat; refuses an existing folder holding other files. `--fix-perms` adds group write and setgid to the folders that are yours. |
+| `cvmfs alien check [--count] [--no-write-test]` | Reports permissions, layout, a write test, whether access times are recorded, leftovers in `txn/` and `quarantaine/`, free space and quotas; `--count` adds every object with its size and age (slow). Exit 1 when the cache isn't usable as it is. |
+| `cvmfs alien clean [--txn-age MIN] [--max-age DAYS] [--age-by atime\|mtime] [--apply]` | Lists, and only with `--apply` removes: partial downloads older than `--txn-age` (120 min) and, with `--max-age`, objects not used (or not cached) for that long. It only unlinks files, which CVMFS says is safe at any time, even while jobs use the cache; never folders. Writes `.ferret/last_clean.txt` in the cache. |
+| `cvmfs alien report RUN` | Reads a finished upkeep run again. |
+
+- **Common options:** `--dir`, `--queue`, `--walltime`, `--no-wait` (submit and return), `--render-only` (write the bundle, submit nothing).
+- **Before anything else, the job refuses:**
+  - a folder that isn't absolute, is less than three folders deep, is a home folder or a file system's root;
+  - for `clean` and `--fix-perms`, a folder that doesn't look like an alien cache.
+- **One at a time:** a lock (`.ferret/lock` in the cache) lets only one upkeep job change the folder at a time. A lock older than the walltime is a killed job's and is taken over.
+- **Other people's files:** files owned by other people (production) are never changed.
+- **What comes back:** the job's report is saved as `alien.json` and `alien.md` under `$FERRET_HOME/cvmfs/<run id>/`, with `alien_clean_list.txt.gz` (every file listed or removed) for `clean`.
+
 ## Token upkeep with cron
 
 `ferret auth cron` keeps the GlobusIRI tokens fresh without anyone logged in. It ships one runner, `src/ferret/cron/globusiri_cron.sh`, which refreshes the iri, https and e2e tokens and runs a live `globusiri validate`, with a lock, monthly logs and alerts. What differs between hosts comes from a profile in `configs/cron/hosts.yaml` (`improv`, `lxplus`, `default`), chosen from the hostname or with `--profile`:
@@ -409,6 +440,14 @@ All of them are in `src/ferret/exitcodes.py`; the job templates get the job code
 
 Any other job exit code is your script's own.
 
+| Alien cache upkeep job | `cvmfs alien` exits | Meaning |
+|---|---|---|
+| 0 | 0 | done |
+| 2 | 2 | refused (unsafe folder, not an alien cache, bad setting): nothing changed |
+| 3 | 1 | another upkeep job holds the folder's lock |
+| 4 | 1 | `check`: the cache is not usable as it is (the report says why) |
+| 1 | 1 | something else failed |
+
 ## Library use
 
 Two modules are Ferret's promised API for other tools (HPC_benchmark, a dashboard, your own scripts). Their `__all__` is the contract, `tests/test_library_api.py` checks it name by name, and a change to it comes with a version bump. Everything else, and every name starting with `_`, may change. Nothing here is tied to a project or a site: the record readers follow Ferret's own record format, and scheduler and quota readers are picked from tables.
@@ -467,6 +506,7 @@ are in `tests/helpers.py`.
 | `test_adopt.py` | Planning a job from a script: presets, setup steps, interpreter, scratch |
 | `test_cli.py` | The command set, Ferret's options after SCRIPT |
 | `test_configs.py` | `$FERRET_HOME` copies, user config, default site, GlobusIRI's settings |
+| `test_cvmfs_alien.py` | `ferret cvmfs alien`: the upkeep job on a stand-in folder, its safety rules and lock |
 | `test_containers.py` | apptainer and cvmfsexec on Crux, setup lines inside the container |
 | `test_cron.py` | Token-refresh cron lines |
 | `test_discovery.py` | `ferret site discover` |

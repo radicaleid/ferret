@@ -21,7 +21,6 @@ queues:                            # verify live limits with: qstat -Qf <queue>
                 notes: "routes to workq; 10 running/project"}
   preemptable: {min_nodes: 1, max_nodes: 10,  max_walltime_min: 4320, notes: "killed without warning; add -r y"}
   demand:      {min_nodes: 1, max_nodes: 64,  max_walltime_min: 60,   notes: "by request only"}
-default_queue: debug
 
 status:                            # facility status, checked by `ferret vet` and `ferret site status`
   # IRI Facility Status API (resources, incidents): GlobusIRI's iri.base_url (see the top of this file)
@@ -82,6 +81,22 @@ network:
   proxy_vars: [HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, ftp_proxy]
   # Frontier via the ALCF proxy, as in test_submitter wrapper-wrapper-3.sh (ALCF branch)
   frontier_server: "(serverurl=http://v4fa.cern.ch/atlr)(serverurl=http://v4fb.cern.ch/atlr)(proxyurl=http://proxy.alcf.anl.gov:3128)"
+
+# ---- CVMFS ----------------------------------------------------------------------------------------
+# The alien cache: one folder on Eagle that every job's CVMFS client reads from and adds to, shared
+# with production jobs. Ordinary jobs never create, check or clean it; `ferret cvmfs alien setup |
+# check | clean` does, with one small job (plan: claude/cvmfs-cache-modes-plan.md, section 10).
+cvmfs:
+  cache:
+    alien:
+      dir: null                    # the shared folder, e.g. /lus/eagle/projects/<project>/<path>/cvmfs_alien
+      group: null                  # setup: the folder's group (default: the parent folder's group)
+      upkeep:
+        queue: null                # default: the site's default queue
+        walltime: 30m
+        txn_max_age_min: 120       # clean: partial downloads (txn/, quarantaine/) older than this
+        max_age_days: null         # clean: objects not used for this many days; off unless set
+        age_by: atime              # atime (last use; check says whether the file system records it) | mtime
 
 # ---- your project's own paths ----------------------------------------------------------------------
 # A shipped profile cannot know them. Set them in user/config.yaml (`ferret config show sites/crux`

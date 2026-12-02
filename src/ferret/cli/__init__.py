@@ -7,6 +7,7 @@
     auth refresh|status|cron          GlobusIRI tokens, by hand or with cron               auth_cmd
     vet (alias doctor)                is this machine ready to submit to the site?         vet_cmd
     init, config paths|show|outputs|update   where settings live                           config_cmd
+    cvmfs alien setup|check|clean|report     upkeep of the shared CVMFS alien cache          cvmfs_cmd
 
 The parser is in parser.py; each module above holds its commands and their options. Exit codes are
 ferret.exitcodes.CLI. Projects build on the same library functions (ferret.site, ferret.submit,

@@ -18,7 +18,9 @@ exit 0
     (["ferry", "submit", "--record", "x.sh"], "cmd_adopt_submit"), (["adopt", "batch"], "cmd_adopt_batch"),
     (["submit", "b"], "cmd_submit"), (["status", "r"], "cmd_status"), (["runs"], "cmd_runs"),
     (["record", "r"], "cmd_record"), (["auth", "refresh"], "cmd_auth_refresh"), (["auth", "cron", "show"], "cmd_auth_cron"),
-    (["vet"], "cmd_vet"), (["doctor"], "cmd_vet")])
+    (["vet"], "cmd_vet"), (["doctor"], "cmd_vet"), (["cvmfs", "alien", "setup"], "cmd_alien"),
+    (["cvmfs", "alien", "check"], "cmd_alien"), (["cvmfs", "alien", "clean", "--apply"], "cmd_alien"),
+    (["cvmfs", "alien", "report", "r"], "cmd_alien_report")])
 def test_cli_commands_and_aliases(argv, fn):
     import ferret.cli as C
     assert C.build_parser().parse_args(argv).fn.__name__ == fn
