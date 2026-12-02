@@ -365,6 +365,20 @@ sites:
 - **Other people's files:** files owned by other people (production) are never changed.
 - **What comes back:** the job's report is saved as `alien.json` and `alien.md` under `$FERRET_HOME/cvmfs/<run id>/`, with `alien_clean_list.txt.gz` (every file listed or removed) for `clean`.
 
+### Rebuilding cvmfsexec
+
+New ATLAS releases and nightlies need no rebuild: they come live from the repositories. Rebuild only when the CVMFS client itself should change: a CVMFS or cvmfsexec release with a fix you need, or a new OS in the image. `scripts/build_cvmfsexec.sh` does it safely:
+
+```bash
+scripts/build_cvmfsexec.sh --dest /lus/eagle/projects/<project>/<path>/image \
+    --keep-local /lus/eagle/projects/<project>/<path>/image/cvmfsexec_4.51_el9 --group <unix group> --test-mount
+```
+
+- **Where it runs:** on a host with internet and `curl`, `rpm2cpio`, `cpio`, `git`. The result is for `--machine` (default `rhel9-x86_64`, matching the el9 image), not for the build host.
+- **What it builds:** cvmfsexec at its newest release (`--cvmfsexec-ref`), the latest CVMFS from `--source osg` (`--cvmfs-version`). `--keep-local` carries over the `*.local` settings of the file you use now, showing what differs.
+- **How it installs:** under a new name, `cvmfsexec_<version>_el9`, with a `.info` file beside it, through a temporary file and an atomic rename. It never overwrites a file, and works in a temporary folder that is always removed.
+- **Switching** is your step: the script prints the `user/config.yaml` lines.
+
 ## Token upkeep with cron
 
 `ferret auth cron` keeps the GlobusIRI tokens fresh without anyone logged in. It ships one runner, `src/ferret/cron/globusiri_cron.sh`, which refreshes the iri, https and e2e tokens and runs a live `globusiri validate`, with a lock, monthly logs and alerts. What differs between hosts comes from a profile in `configs/cron/hosts.yaml` (`improv`, `lxplus`, `default`), chosen from the hostname or with `--profile`:
@@ -506,6 +520,7 @@ are in `tests/helpers.py`.
 | `test_adopt.py` | Planning a job from a script: presets, setup steps, interpreter, scratch |
 | `test_cli.py` | The command set, Ferret's options after SCRIPT |
 | `test_configs.py` | `$FERRET_HOME` copies, user config, default site, GlobusIRI's settings |
+| `test_build_cvmfsexec.py` | `scripts/build_cvmfsexec.sh` with a stand-in cvmfsexec repository |
 | `test_cvmfs_alien.py` | `ferret cvmfs alien`: the upkeep job on a stand-in folder, its safety rules and lock |
 | `test_containers.py` | apptainer and cvmfsexec on Crux, setup lines inside the container |
 | `test_cron.py` | Token-refresh cron lines |
