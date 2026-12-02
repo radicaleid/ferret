@@ -83,20 +83,64 @@ network:
   frontier_server: "(serverurl=http://v4fa.cern.ch/atlr)(serverurl=http://v4fb.cern.ch/atlr)(proxyurl=http://proxy.alcf.anl.gov:3128)"
 
 # ---- CVMFS ----------------------------------------------------------------------------------------
-# The alien cache: one folder on Eagle that every job's CVMFS client reads from and adds to, shared
-# with production jobs. Ordinary jobs never create, check or clean it; `ferret cvmfs alien setup |
-# check | clean` does, with one small job (plan: claude/cvmfs-cache-modes-plan.md, section 10).
+# No /cvmfs on Crux nodes: each job mounts it inside the el9 image with cvmfsexec. Ferret copies the
+# self-extracting cvmfsexec (exe) into a work area, lets it unpack itself (`cvmfsexec -v`), adds its
+# lines to the unpacked dist/etc/cvmfs/default.local (server, proxy, cache, client), then runs
+#     <area>/cvmfsexec <repos> -- <the payload>
+# Plan and reasons: claude/cvmfs-cache-modes-plan.md (project docs).
 cvmfs:
+  mount: ferret                    # or the path of a site script, run as <script> <area> <exe_name> <command>
+  exe: null                        # your self-extracting cvmfsexec on Eagle: a required setting (below)
+  exe_name: cvmfsexec_4.51_el9
+  repos: [config-osg.opensciencegrid.org, atlas.cern.ch, atlas-condb.cern.ch, atlas-nightlies.cern.ch,
+          sft.cern.ch, sft-nightlies.cern.ch, unpacked.cern.ch]
+  server_url: "http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@"   # pinned: CVMFS_SERVER_URL
+  http_proxy: "{site.network.proxy}"                            # pinned: CVMFS_HTTP_PROXY (no DIRECT)
+  mount_env: {}                    # variables the mount (and the job inside it) gets; none needed
+  # Tried only after a mount that never started the script: login = from bash -l, clean_proxy = empty
+  # environment + proxies, clean_debug = clean_proxy traced into cvmfs_mount_debug.<rank>.log; after
+  # the first failure the job checks probe_urls through the proxy (log.mount_debug).
+  mount_retries: [login, clean_proxy, clean_debug]
+  task_mount_retries: 0            # cache mode task: retry a task's own mount inside the container
+  probe: /cvmfs/atlas.cern.ch/repo   # if present on the host, skip cvmfsexec (still enter el9)
+  probe_urls:                      # checked from each node after a failed mount (through the proxy)
+    - http://s1cern-cvmfs.openhtc.io/cvmfs/atlas.cern.ch/.cvmfspublished
+    - http://s1fnal-cvmfs.openhtc.io:8080/cvmfs/atlas.cern.ch/.cvmfspublished
+    - http://s1osggoc-cvmfs.openhtc.io/cvmfs/config-osg.opensciencegrid.org/.cvmfspublished
   cache:
+    mode: node                     # node: one cache per node | task: one per task | alien: shared folder
+    # where node and task caches (and every work area) go:
+    #   job_tmp     the scheduler's per-job folder on each node (first of job_tmp_paths that exists;
+    #               in memory on Crux), removed by the scheduler even after a failed job
+    #   node_local  software.tmpdir | lustre  lustre_root (below) | or an absolute path
+    base: job_tmp
+    job_tmp_paths: ["${TMPDIR:-}", "/var/tmp/pbs.${PBS_JOBID:-none}"]
+    quota_mb: null                 # CVMFS_QUOTA_LIMIT for each cache; null: CVMFS's default (4000 MB)
+    # base lustre: <parent of GlobusIRI's remote.work_dir>/cvmfsexec_cache (each person's own area),
+    # or lustre_root when lustre_follow_globusiri is false or there is no GlobusIRI config
+    lustre_follow_globusiri: true
+    lustre_root: null
+    # The alien cache: one folder on Eagle that every job's CVMFS client reads from and adds to,
+    # shared with production jobs. Several can exist side by side (caches); jobs use one (use),
+    # optionally over another read-only (lower). Ordinary jobs never create, check or clean it;
+    # `ferret cvmfs alien setup | check | clean [--cache NAME]` does, with one small job.
     alien:
-      dir: null                    # the shared folder, e.g. /lus/eagle/projects/<project>/<path>/cvmfs_alien
-      group: null                  # setup: the folder's group (default: the parent folder's group)
+      caches: {}                   # {name: folder}, e.g. {production: /lus/eagle/..., test: /lus/eagle/...}
+      use: null                    # the cache jobs use (one of caches)
+      lower: null                  # optional: another cache below it, read-only (needs write: true)
+      dir: null                    # shorthand for a single cache (= caches.default)
+      write: false                 # false: read it only, with a per-node cache in front (upper_quota_mb)
+      upper_quota_mb: null
+      group_writable: true         # write: true: umask 002, so production and our jobs share files
+      if_unusable: refuse          # a missing or unusable cache stops the job (exit 89)
+      group: null                  # upkeep setup: the folder's group (default: the parent folder's group)
       upkeep:
         queue: null                # default: the site's default queue
         walltime: 30m
         txn_max_age_min: 120       # clean: partial downloads (txn/, quarantaine/) older than this
         max_age_days: null         # clean: objects not used for this many days; off unless set
         age_by: atime              # atime (last use; check says whether the file system records it) | mtime
+  client: {}                       # any other CVMFS client parameter, added as is (CVMFS_TIMEOUT: 10, ...)
 
 # ---- your project's own paths ----------------------------------------------------------------------
 # A shipped profile cannot know them. Set them in user/config.yaml (`ferret config show sites/crux`
@@ -106,11 +150,12 @@ cvmfs:
 #     crux:
 #       software:
 #         image: /lus/eagle/projects/<project>/<path>/atlas-grid-almalinux9.sif
-#         cvmfsexec_exe: /lus/eagle/projects/<project>/<path>/cvmfsexec_4.51_el9
+#       cvmfs:
+#         exe: /lus/eagle/projects/<project>/<path>/cvmfsexec_4.51_el9
 #       storage: {project_root: /lus/eagle/projects/<project>}      # optional
 required_settings:
   software.image: the ATLAS el9 image (.sif) the jobs run in; /cvmfs is mounted inside it
-  software.cvmfsexec_exe: the self-extracting cvmfsexec that mounts /cvmfs (named like software.cvmfsexec_name)
+  cvmfs.exe: the self-extracting cvmfsexec that mounts /cvmfs (named like cvmfs.exe_name)
 
 # environment presets for adopted jobs (configs/presets/<name>.yaml); --preset / FERRET_PRESETS override
 default_presets: [atlas]
@@ -131,38 +176,6 @@ software:
     - ["use /soft/modulefiles", "load spack-pe-base", "load apptainer"]          # = ~/.bash_profile
     - ["use /soft/spack/base/0.6.2/install/modulefiles/Core", "load apptainer"]   # testjob's lines
   image: null                      # your ATLAS el9 image (.sif) on Eagle: a required setting (below)
-  # How /cvmfs is mounted: "ferret" = Ferret writes mount_cvmfs.<node>.sh in .ferret/ with the lines
-  # of the usatlas mount_cvmfs.sh and runs it inside the image: cvmfsexec_exe is copied into the work
-  # area as `cvmfsexec` and run directly (it unpacks itself), with mount_env, cvmfs_server_url and
-  # cvmfs_repos:
-  #     CVMFS_SERVER_URL='<cvmfs_server_url>'
-  #     export CVMFS_REPOS="<cvmfs_repos>"
-  #     $jobtmp/cvmfsexec $CVMFS_REPOS -- <the payload>
-  # Or the path of a site script, run as <script> <work area> <cvmfsexec_name> <command>.
-  mount_cvmfs: ferret
-  # mount_cvmfs: /lus/eagle/projects/<project>/<path>/mount_cvmfs.sh
-  cvmfs_server_url: "http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@"
-  cvmfs_repos: [config-osg.opensciencegrid.org, atlas.cern.ch, atlas-condb.cern.ch, atlas-nightlies.cern.ch,
-                sft.cern.ch, sft-nightlies.cern.ch, unpacked.cern.ch]
-  # Variables the mount (and the job inside it) gets ({NAME: value}); the mount needs none
-  mount_env: {}
-  cvmfsexec_exe: null              # your self-extracting cvmfsexec on Eagle: a required setting (below)
-  cvmfsexec_name: cvmfsexec_4.51_el9
-  # cvmfsexec's work area and cache: <parent of GlobusIRI's remote.work_dir>/cvmfsexec_cache, beside the
-  # job directories (remote.work_dir .../IRI_workdir/jobs -> .../IRI_workdir/cvmfsexec_cache), so each
-  # person's runs and caches stay in their own area. cvmfs_cache is used only without GlobusIRI's
-  # site config, or with cvmfs_cache_follow_globusiri: false.
-  cvmfs_cache_follow_globusiri: true
-  cvmfs_cache: null                # without GlobusIRI's config: /tmp/ferret_cvmfsexec unless set
-  # Code-16 mount failure solved (GlobusIRI check 380181): cvmfsexec ("auto;DIRECT") needs the
-  # proxy variables on the host; with them the 7 repos mount in ~20 s from the IRI environment.
-  # cvmfs_mount_retries: tried only after a mount that never started the script (cost nothing when
-  #   the first mount works): login = from bash -l, clean_proxy = empty environment + proxies,
-  #   clean_debug = clean_proxy with mount_cvmfs.sh traced into cvmfs_mount_debug.<rank>.log.
-  #   After the first failure the job also checks cvmfs_probe_urls through the proxy and keeps
-  #   cvmfsexec's logs (cvmfsexec_logs/ in results.tgz).
-  cvmfs_mount_retries: [login, clean_proxy, clean_debug]
-  cvmfs_probe: /cvmfs/atlas.cern.ch/repo   # if present on the host, skip cvmfsexec (still enter el9)
   container_binds: [/home, /tmp, /lus/eagle]
   # The tasks' TMPDIR when the job's is not usable inside the container (PALS points TMPDIR at
   # /var/run/palsd/<id>/tmp; 2026-11-30, job 382015). Node-local; one folder per task under it.
@@ -171,10 +184,6 @@ software:
   # (2026-11-30, job 382015: memory.max 232 GB). Checked from each node; the record says whether
   # the tasks run in it (copies started by PALS itself ran in /system.slice/palsd.service).
   job_cgroup: "/sys/fs/cgroup/jobs/${PBS_JOBID%%.*}"
-  cvmfs_probe_urls:                # checked from each node after a failed mount (through the proxy)
-    - http://s1cern-cvmfs.openhtc.io/cvmfs/atlas.cern.ch/.cvmfspublished
-    - http://s1fnal-cvmfs.openhtc.io:8080/cvmfs/atlas.cern.ch/.cvmfspublished
-    - http://s1osggoc-cvmfs.openhtc.io/cvmfs/config-osg.opensciencegrid.org/.cvmfspublished
   atlas_local_root_base: /cvmfs/atlas.cern.ch/repo/ATLASLocalRootBase   # inside the container
   launcher: mpiexec                # Cray PALS
   # Several nodes (n_node > 1): the IRI runs the batch script once, on the first node, so it starts

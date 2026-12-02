@@ -163,6 +163,7 @@ def test_discovery_measures_local_storage_apptainer_and_the_cvmfs_download_path(
         site = crux_site(tmp_path, stand_in, tmpdir=str(tmp_path / "node_tmp"),
                          cvmfs_probe_urls=[f"{base}/cvmfs/atlas.cern.ch/.cvmfspublished"])
         site["network"]["proxy"] = base
+        site["cvmfs"]["server_url"] = f"{base}/cvmfs/@fqrn@"          # the pinned server: timed first
         info = tmp_path / "run" / ".ferret" / "jobinfo"
         (tmp_path / "run").mkdir()
         (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-crux"))

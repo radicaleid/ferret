@@ -133,7 +133,8 @@ sites:
   crux:
     software:
       image: /lus/eagle/projects/<project>/<path>/atlas-grid-almalinux9.sif
-      cvmfsexec_exe: /lus/eagle/projects/<project>/<path>/cvmfsexec_4.51_el9
+    cvmfs:
+      exe: /lus/eagle/projects/<project>/<path>/cvmfsexec_4.51_el9
     storage: {project_root: /lus/eagle/projects/<project>}     # optional: quotas in the job record
 ```
 Until they are set, a job in a container is refused with these lines, and `ferret vet` lists what is
@@ -167,7 +168,7 @@ Set in a Ferret layer (a profile, a project folder, `user/config.yaml`), they ar
 
 `ferret site discover` submits Ferret's discovery job, waits for it, and installs the site overrides.
 - The job collects queues and limits (`qstat -Qf` / `sacctmgr qos`, `sinfo`), nodes, the user's jobs, the allocation, Lustre and site quotas, CPU frequency settings, modules and the environment, plus the job record.
-- For tuning the container and the CVMFS cache it also records the node's own storage (`/tmp`, `/var/tmp`, `/dev/shm`, `$TMPDIR`, `software.tmpdir`: type and free space; `tmpfs` is held in memory), the apptainer the jobs use (found as they find it, with its version, the settings of its `apptainer.conf` and how long the image takes to start, twice) and the path a CVMFS download takes: each of `software.cvmfs_probe_urls` and its root catalog, through `network.proxy` and without it, on the node and inside the image (HTTP code, bytes, seconds, speed). They are in `discovery.json` (`local_storage`, `apptainer`, `cvmfs_download`) and `discovery.md`; every job record has each node's `local_storage` too.
+- For tuning the container and the CVMFS cache it also records the node's own storage (`/tmp`, `/var/tmp`, `/dev/shm`, `$TMPDIR`, `software.tmpdir`: type and free space; `tmpfs` is held in memory), the apptainer the jobs use (found as they find it, with its version, the settings of its `apptainer.conf` and how long the image takes to start, twice) and the path a CVMFS download takes: the pinned `cvmfs.server_url` and each of `cvmfs.probe_urls`, with its root catalog, through `network.proxy` and without it, on the node and inside the image (HTTP code, bytes, seconds, speed). They are in `discovery.json` (`local_storage`, `apptainer`, `cvmfs_download`) and `discovery.md`; every job record has each node's `local_storage` too.
 - The overrides (queue limits, node facts, quotas) go to `$FERRET_HOME/user/discovered/<site>.yaml`.
 - `site discover RUN` parses a finished run instead.
 
@@ -245,7 +246,24 @@ The ready-made batch script comes from the site profile; `ferret --site perlmutt
 
 **Each task's log.** Every task, a single one too, writes its stdout and stderr to `task_<N>/script.log` in the working directory as it runs, so `tail -f task_0/script.log` follows it during the job without logging in to the node (the job's own output comes back only at the end; it shows the same lines). A single task runs in `task_0/work/` the same way as several (with `tasks.dir=own`, the default), so `--stageout` names its files as `task_0/work/<file>`; `results.tgz` takes them either way.
 
-**CVMFS on Crux.** Ferret mounts /cvmfs with the lines of the usatlas `mount_cvmfs.sh` (`software.mount_cvmfs: ferret`): it writes them to `.ferret/mount_cvmfs.<node>.sh` and runs that inside the image, so the self-extracting `cvmfsexec_exe` is copied into the work area as `cvmfsexec` and run directly, `$jobtmp/cvmfsexec $CVMFS_REPOS -- <payload>`, with `CVMFS_SERVER_URL='<software.cvmfs_server_url>'`, `CVMFS_REPOS` from `software.cvmfs_repos` and any variables in `software.mount_env` (none are needed). cvmfs takes the ALCF proxy from `http_proxy`. Inside the container the job's log names each repository's server and proxy (`[ferret batch] cvmfs atlas.cern.ch: http://... via http://140.221.69.93:3128`) and warns when one goes DIRECT. It also logs what each repository cost, right after the mount and again when the script ends (`[ferret batch] cvmfs atlas.cern.ch at end: downloads=… rx_kb=… speed_kbs=… hitrate=…% io_errors=… timeouts=… catalogs=… open_files=…`), and the size of cvmfsexec's cache (`cvmfs cache at end: … kB in …`): the difference between the two is what the task read over the network. With `--output log.mount_debug=on` (on at the full level) the CVMFS client's logs come back in `cvmfsexec_logs/node<N>-<try>/`, for the mount that worked as well as failed tries. `mount_cvmfs: <path>` uses a site script instead.
+**CVMFS on Crux** (the `cvmfs:` block of the profile; job format 32). The job copies the self-extracting cvmfsexec (`cvmfs.exe`) into a work area and lets it unpack itself (`cvmfsexec -v`, which mounts nothing). Ferret's lines go into the unpacked `dist/etc/cvmfs/default.local`: the pinned server (`cvmfs.server_url`, `CVMFS_SERVER_URL`), the pinned proxy (`cvmfs.http_proxy`, the site's `network.proxy`, so never DIRECT), the cache, then anything in `cvmfs.client`. Then `<area>/cvmfsexec <cvmfs.repos> -- <payload>` mounts the repositories with them. Ferret unpacks nothing itself, and the `default.local` each mount used comes back in `cvmfsexec_logs/<area>/`.
+
+| `cvmfs.cache.mode` | Cache | Work areas (`<cvmfs.cache.base>/<job number>/…`) |
+|---|---|---|
+| `node` (default) | one per node, CVMFS's default size unless `quota_mb` | `node<N>-<try>` |
+| `task` | one per task: each task mounts /cvmfs itself; a failed mount is retried inside the container only `cvmfs.task_mount_retries` times, else the task ends with 90 | `task<T>-<try>` |
+| `alien` | a shared folder kept between jobs, production's too (`alien.caches`, `use`, optionally over a read-only `lower`; `write: false` reads it only, with a per-node cache in front). It must exist, or the job stops with 89 | `alien<N>-<try>` (workspace only) |
+
+`cvmfs.cache.base` is where the work areas go:
+- **`job_tmp` (default):** the scheduler's per-job folder on each node, the first of `job_tmp_paths` that exists. On Crux that is `/var/tmp/pbs.<job id>`, held in memory, which the scheduler removes even after a failed job.
+- **`node_local`:** `software.tmpdir`.
+- **`lustre`:** beside your GlobusIRI job directories, as before job format 32.
+- **Or any absolute path.** On a shared root (`lustre` or a path), node 0 removes your own areas of jobs the scheduler no longer knows.
+
+Each area also goes when its mount ends, and the leader's exit trap removes what is left.
+
+- **Old names:** `software.cvmfsexec_exe`, `cvmfs_repos`, `cvmfs_server_url`, `mount_env`, `cvmfs_cache`, … still work, with one warning naming the file.
+- **Per command:** `--site-set KEY=VALUE` changes any profile setting for one command (`--site-set cvmfs.cache.alien.use=test`), and says so. `adopt show` and `vet` print the mode, where it goes and the quota. Inside the container the job's log names each repository's server and proxy (`[ferret batch] cvmfs atlas.cern.ch: http://... via http://140.221.69.93:3128`) and warns when one goes DIRECT. It also logs what each repository cost, right after the mount and again when the script ends (`[ferret batch] cvmfs atlas.cern.ch at end: downloads=… rx_kb=… speed_kbs=… hitrate=…% io_errors=… timeouts=… catalogs=… open_files=…`), and the size of cvmfsexec's cache (`cvmfs cache at end: … kB in …`): the difference between the two is what the task read over the network. With `--output log.mount_debug=on` (on at the full level) the CVMFS client's logs come back in `cvmfsexec_logs/<area>/`, for the mount that worked as well as failed tries. `cvmfs.mount: <path>` uses a site script instead.
 
 **Network inside the container (Crux).** The site's proxy (`network.proxy`) goes into every variable in `network.proxy_vars` (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `ftp_proxy`): on the host at the start, again after the host modules are loaded to find apptainer (they drop the lower-case ones), inside the container for every task, and again after the `--setup` lines, right before the script. `FRONTIER_SERVER` (the atlas preset takes it from `network.frontier_server`, with the ALCF proxy) is put back the same way. A setup that changed one is named in the task's log (`... after the setup; set again to ...`).
 
@@ -345,7 +363,10 @@ sites:
     cvmfs:
       cache:
         alien:
-          dir: /lus/eagle/projects/<project>/<path>/cvmfs_alien
+          caches:                                # one or more, side by side
+            production: /lus/eagle/projects/<project>/<path>/cvmfs_alien
+            test: /lus/eagle/projects/<project>/<you>/cvmfs_alien_test
+          use: production                        # the one jobs (and upkeep without --cache) use
           group: <the project's unix group>      # optional: setup's group (default: the parent folder's)
           upkeep: {max_age_days: 60}             # optional: let clean remove objects unused for 60 days
 ```
@@ -357,7 +378,7 @@ sites:
 | `cvmfs alien clean [--txn-age MIN] [--max-age DAYS] [--age-by atime\|mtime] [--apply]` | Lists, and only with `--apply` removes: partial downloads older than `--txn-age` (120 min) and, with `--max-age`, objects not used (or not cached) for that long. It only unlinks files, which CVMFS says is safe at any time, even while jobs use the cache; never folders. Writes `.ferret/last_clean.txt` in the cache. |
 | `cvmfs alien report RUN` | Reads a finished upkeep run again. |
 
-- **Common options:** `--dir`, `--queue`, `--walltime`, `--no-wait` (submit and return), `--render-only` (write the bundle, submit nothing).
+- **Common options:** `--cache NAME` (one of `caches`; default `use`), `--dir` (any folder), `--queue`, `--walltime`, `--no-wait` (submit and return), `--render-only` (write the bundle, submit nothing).
 - **Before anything else, the job refuses:**
   - a folder that isn't absolute, is less than three folders deep, is a home folder or a file system's root;
   - for `clean` and `--fix-perms`, a folder that doesn't look like an alien cache.
@@ -442,6 +463,8 @@ All of them are in `src/ferret/exitcodes.py`; the job templates get the job code
 
 | Job (on the facility) | Ferret stopped the job because |
 |---|---|
+| 89 | the alien cache (`cvmfs.cache.alien`) is missing or not usable (job format 32) |
+| 90 | cache mode `task`: a task's own `/cvmfs` did not mount (job format 32) |
 | 91 | no `/cvmfs` on the node (and no cvmfsexec), or a path the preset needs is missing |
 | 92 | no apptainer/singularity on the node |
 | 93 | cannot prepare the job's folder for cvmfsexec |

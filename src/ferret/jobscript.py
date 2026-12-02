@@ -112,7 +112,11 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          directory
 #   31     the CVMFS check inside the container also runs when the script ends, and both times logs
 #          each repository's downloads, kB, speed, hit rate, errors and cvmfsexec's cache size
-JOB_FORMAT = 31
+#   32     cvmfs: block: the self-extracting cvmfsexec unpacks itself (-v), Ferret's lines go into its
+#          default.local (pinned server and proxy, cache mode node | task | alien, client), work areas
+#          in cvmfs.cache.base (default: the scheduler's per-job folder); exit 89 (alien cache not
+#          usable) and 90 (a task's own mount failed)
+JOB_FORMAT = 32
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.

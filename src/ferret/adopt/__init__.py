@@ -24,14 +24,27 @@ from pathlib import Path
 import yaml
 
 from .. import __version__
-from . import batch as site_batch
-from ..site import require_settings, require_shared
-from .capture import Call, CaptureError, capture, direct
-from .job import (BUNDLE, SRUN_STANDIN, AdoptError, Container, Placement, Request,
-                  apply_sets, build, describe_tasks, fit_queue, one_leader_per_node, set_resource_keys,
-                  write_command)
-from .options import SLURM_VALUE_LONG, SLURM_VALUE_SHORT
 from ..jobscript import LABEL_SCRIPT, label_script_text
+from ..site import require_settings, require_shared
+from . import batch as site_batch
+from .capture import Call, CaptureError, capture, direct
+from .job import (
+    BUNDLE,
+    SRUN_STANDIN,
+    AdoptError,
+    Container,
+    Placement,
+    Request,
+    apply_sets,
+    build,
+    describe_tasks,
+    fit_queue,
+    one_leader_per_node,
+    set_resource_keys,
+    task_layout,
+    write_command,
+)
+from .options import SLURM_VALUE_LONG, SLURM_VALUE_SHORT
 
 __all__ = ["Adopted", "AdoptError", "CaptureError", "Container", "Placement", "plan", "write", "describe"]
 
@@ -105,6 +118,7 @@ def plan(script: str | Path, args: list[str] | None, site: dict, *, cwd: str | N
             raise AdoptError(f"--only {bad}: the script made {len(calls)} submission(s)")
         calls = [c for c in calls if c.index in only]
     from collections import Counter
+
     from .job import request_for
     names = [run_name_for(request_for(c), c, source) for c in calls]
     repeated = Counter(names)
@@ -130,6 +144,13 @@ def plan(script: str | Path, args: list[str] | None, site: dict, *, cwd: str | N
         tasks = describe_tasks(site, req, job["resources"], cpus_per_task) if call.batch else None
         if tasks:
             req.notes.append(f"tasks: {tasks}")
+        # how /cvmfs is mounted and where its cache goes (cvmfs: block), for jobs that mount it themselves
+        from ..cvmfs_config import describe as describe_cvmfs
+        from ..cvmfs_config import resolve as resolve_cvmfs
+        cv = resolve_cvmfs(site)
+        if call.batch and not batch_file and cv["exe"] and req.env.get("FERRET_CONTAINER") != "none":
+            per_node = task_layout(job["resources"])[1]
+            req.notes += [f"cvmfs: {line}" for line in describe_cvmfs(cv, per_node)]
         one_leader_per_node(job, req, call, site)   # after the command took the tasks per node
         if call.batch and not batch_file:          # Ferret's batch script: say where and how the script runs
             req.container = site_batch.describe_container(site, presets, req.env)

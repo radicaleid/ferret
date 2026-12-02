@@ -55,6 +55,14 @@ def _check_config(args, sites_yaml, problems) -> dict:
         print(f"  MISSING {key}: {what}")
     if missing:
         problems.append((f"{', '.join(missing)} not set", "set them in\n" + settings_hint(site, missing)))
+    from ..cvmfs_config import CvmfsSettingError, describe, resolve
+    try:                                              # how /cvmfs is mounted, and its cache (cvmfs: block)
+        cv = resolve(site)
+        if cv["exe"] or cv["mount"]:
+            for line in describe(cv):
+                print(f"cvmfs              = {line}")
+    except CvmfsSettingError as exc:
+        problems.append((f"cvmfs settings: {exc}", "fix it in user/config.yaml (sites.<site>.cvmfs)"))
     print(f"bundles / home     = {bundles_root()} / {home()}")
     return site
 

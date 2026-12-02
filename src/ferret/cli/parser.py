@@ -17,6 +17,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--site", default=None, help="site profile (default $FERRET_SITE, else `site:` in "
                    "configs/defaults, e.g. crux)")
     p.add_argument("--site-file", help="site profile YAML instead of the packaged one")
+    p.add_argument("--site-set", action="append", default=[], metavar="KEY=VALUE",
+                   help="change a site-profile setting for this command only (dotted key, YAML value; "
+                        "repeatable), e.g. --site-set cvmfs.cache.alien.use=test. --set is for GlobusIRI job keys")
     p.add_argument("--globusiri-sites", help="GlobusIRI sites.yaml (default $GLOBUSIRI_WORK_DIR/config/sites.yaml)")
     p.add_argument("--no-globusiri-sites", action="store_true", help="ignore the GlobusIRI site config (then a "
                    "job must name its own project: -A or --set resources.project=...)")

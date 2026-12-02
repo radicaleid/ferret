@@ -183,6 +183,12 @@ def _translate_resources(data: dict, where: str) -> dict:
     return data
 
 
+def _translate_cvmfs(data: dict, where: str) -> dict:
+    """A profile layer with its old software.* CVMFS keys moved into the cvmfs: block (cvmfs_config)."""
+    from .cvmfs_config import translate_layer
+    return translate_layer(data, where)
+
+
 def discovered_site_path(name: str) -> Path:
     return configs.discovered_dir() / f"{name}.yaml"
 
@@ -273,7 +279,7 @@ def load_site(name: str, path: str | None = None, overlays: list[str | Path] | N
         if name not in site_names(overlays):
             raise ValueError(f"no site profile '{name}' (have: {', '.join(site_names(overlays))})")
         sources += [(str(f), yaml.safe_load(f.read_text()) or {}) for f in site_files(name, overlays)]
-    sources = [(where, _translate_resources(data, where)) for where, data in sources]
+    sources = [(where, _translate_cvmfs(_translate_resources(data, where), where)) for where, data in sources]
     site, layers = {}, [where for where, _ in sources]
     for _, data in sources:
         site = deep_merge(site, data)
@@ -291,7 +297,7 @@ def load_site(name: str, path: str | None = None, overlays: list[str | Path] | N
     changes = configs.user_changes("sites", name)
     if changes:
         layers.append(f"{configs.user_dir() / configs.USER_CONFIG} (sites.{name})")
-        changes = _translate_resources(changes, layers[-1])
+        changes = _translate_cvmfs(_translate_resources(changes, layers[-1]), layers[-1])
         site = deep_merge(site, changes)
         sources.append((layers[-1], changes))
     site = _drop_shared(site, sources)                   # GlobusIRI's settings come only from GlobusIRI
@@ -344,10 +350,13 @@ def apply_globusiri_sites(site: dict, sites_path: Path | None) -> dict:
     if wd:
         site["storage"]["work_root"] = wd
         applied.append(f"storage.work_root={wd}")
-        if site["software"].get("cvmfs_cache_follow_globusiri", True):
+        cache_cfg = site.setdefault("cvmfs", {}).setdefault("cache", {})
+        follow = site["software"].get("cvmfs_cache_follow_globusiri", cache_cfg.get("lustre_follow_globusiri", True))
+        if follow:      # cvmfs.cache.base lustre: beside the person's job directories
             cache = str(Path(wd).parent / "cvmfsexec_cache")
-            site["software"]["cvmfs_cache"] = cache
-            applied.append(f"software.cvmfs_cache={cache}")
+            cache_cfg["lustre_root"] = cache
+            site["software"].pop("cvmfs_cache", None)
+            applied.append(f"cvmfs.cache.lustre_root={cache}")
     # IRI endpoint, API version and the resources jobs use, for the facility status check (ferret.facility)
     iri, remote = gs.get("iri") or {}, gs.get("remote") or {}
     version, version_from = iri_api_version(iri, gs.get("facility"))

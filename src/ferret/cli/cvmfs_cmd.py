@@ -21,7 +21,7 @@ def _options(args) -> dict:
     """The command-line values given (None: not given, the settings decide)."""
     names = {"setup": ("group", "fix_perms"), "check": ("count", "write_test"),
              "clean": ("txn_age_min", "max_age_days", "age_by", "apply")}[args.alien_cmd]
-    opts = {"dir": args.dir, "queue": args.queue, "walltime": args.walltime}
+    opts = {"dir": args.dir, "cache": args.cache, "queue": args.queue, "walltime": args.walltime}
     for name in names:
         opts[name] = getattr(args, name)
     return opts
@@ -74,7 +74,8 @@ def add_parsers(sub) -> None:
     al = alien.add_subparsers(dest="alien_cmd", required=True, metavar="ACTION")
 
     def common(sp):
-        sp.add_argument("--dir", help="the alien cache folder (default: cvmfs.cache.alien.dir)")
+        sp.add_argument("--cache", metavar="NAME", help="the named cache of cvmfs.cache.alien.caches (default: alien.use)")
+        sp.add_argument("--dir", help="any alien cache folder, instead of a named one")
         sp.add_argument("--queue", help="queue for the job (default: upkeep.queue, else the site's default)")
         sp.add_argument("--walltime", help="the job's walltime (default: upkeep.walltime, 30m)")
         sp.add_argument("--poll", type=int, default=60, help="seconds between status passes (60)")

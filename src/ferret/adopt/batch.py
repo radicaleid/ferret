@@ -21,8 +21,10 @@ SUFFIX = {"slurm": "sbatch", "pbs": "qsub"}
 # where the tasks' TMPDIR goes when the job's own is missing or not seen inside a container (site
 # profile: software.tmpdir; shell syntax allowed). Each task gets a folder of its own under it.
 DEFAULT_TMPDIR = "/tmp/ferret-${USER:-$(id -un)}"
-# software.mount_cvmfs: this word = Ferret mounts /cvmfs itself, with the lines of mount_cvmfs.sh
-FERRET_MOUNT = "ferret"
+from ..cvmfs_config import (
+    FERRET_MOUNT,  # noqa: E402,F401  (cvmfs.mount: Ferret runs cvmfsexec itself)
+)
+
 # The variables a site's network.proxy goes into (site profile: network.proxy_vars)
 DEFAULT_PROXY_VARS = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ftp_proxy"]
 # a scheduler submission on a line that is not a comment: sbatch ..., $(qsub ...), ...; sbatch ...
@@ -60,6 +62,8 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
     pre = P.load(P.names_for(site, presets), site)
     default_container, why = container_default(site, pre)
     alrb = alrb_settings(site, pre)
+    from .. import cvmfs_config as C
+    cv = C.resolve(site)                              # the cvmfs: block (mount, cache mode, default.local)
     return _env().get_template("adopt_batch.sh.j2").render(
         sched=sched, site_name=site.get("name", site.get("profile")), version=__version__,
         queue=site.get("default_queue"),               # none: no queue directive, the scheduler's default
@@ -77,21 +81,20 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         binds=list(sw.get("container_binds") or []),
         apptainer_paths=list(sw.get("apptainer_paths") or []),
         module_sets=list(sw.get("host_module_sets") or []),
-        cvmfs_probe=sw.get("cvmfs_probe") or pre["cvmfs_probe"],     # /cvmfs on the node? (else cvmfsexec)
+        cvmfs_probe=cv["probe"] or pre["cvmfs_probe"],     # /cvmfs on the node? (else cvmfsexec)
         # what the presets need on the node (the site's probe path wins when a preset needs one)
-        native_probe=(sw.get("cvmfs_probe") or pre["cvmfs_probe"]) if pre["cvmfs_probe"] else None,
-        cvmfsexec_exe=sw.get("cvmfsexec_exe"), cvmfsexec_name=sw.get("cvmfsexec_name"),
-        mount_cvmfs=sw.get("mount_cvmfs"), cvmfs_cache=sw.get("cvmfs_cache") or "/tmp/ferret_cvmfsexec",
-        # mount_cvmfs: ferret = Ferret unpacks cvmfsexec itself and mounts these repositories
-        ferret_mount=str(sw.get("mount_cvmfs") or "") == FERRET_MOUNT,
-        cvmfs_repos=list(sw.get("cvmfs_repos") or []),
-        cvmfs_server_url=sw.get("cvmfs_server_url") or "",
-        mount_env={str(k): str(v) for k, v in (sw.get("mount_env") or {}).items()},
+        native_probe=(cv["probe"] or pre["cvmfs_probe"]) if pre["cvmfs_probe"] else None,
+        cvmfsexec_exe=cv["exe"], cvmfsexec_name=cv["exe_name"], mount_cvmfs=cv["mount"],
+        # cvmfs.mount: ferret = Ferret runs the self-extracting cvmfsexec with its own default.local lines
+        ferret_mount=str(cv["mount"] or "") == FERRET_MOUNT,
+        cvmfs_repos=cv["repos"], mount_env=cv["mount_env"],
+        cache=cv["cache"], alien=cv["alien"], local_lines=C.local_lines(cv),
+        task_mount_retries=cv["task_mount_retries"],
         # after a failed cvmfsexec mount: how to try again, and the CVMFS servers to check from the node
         # (the diagnostic ones only with log.mount_debug: the bash -x try, logs, server checks)
-        mount_retries=[r for r in sw.get("cvmfs_mount_retries") or [] if r in MOUNT_RETRIES
+        mount_retries=[r for r in cv["mount_retries"] if r in MOUNT_RETRIES
                        and (debug or r not in DIAGNOSTIC_RETRIES)],
-        probe_urls=list(sw.get("cvmfs_probe_urls") or []) if debug else [],
+        probe_urls=cv["probe_urls"] if debug else [],
         mount_debug=debug,
         record_container=bool(out.get("record.container")),
         # several nodes: the IRI starts this script once (batch.script_runs once), so it starts one
@@ -150,8 +153,9 @@ def container_default(site: dict, pre: dict) -> tuple[str, str]:
     """(image the site batch script uses unless FERRET_CONTAINER says otherwise, why).
     '' = run on the node. A site without /cvmfs on its nodes (Crux: cvmfsexec) always needs its image;
     a preset that requires a container (atlas) gets its image (el9) everywhere else."""
+    from ..cvmfs_config import resolve
     sw = site.get("software") or {}
-    if sw.get("cvmfsexec_exe"):
+    if resolve(site)["exe"]:
         return sw.get("image") or "", "/cvmfs comes from cvmfsexec inside it"
     need = pre.get("container") or {}
     if need.get("required"):

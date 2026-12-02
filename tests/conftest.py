@@ -1,8 +1,20 @@
 """Keep tests off the real GlobusIRI WORK_DIR and Ferret directories: commands that check or create
 GlobusIRI paths (vet, submit, site paths) then work in a fresh temporary tree. Tests that need their
 own locations set these variables again."""
+import os
+import tempfile
+from pathlib import Path
+
 import pytest
 from helpers import GLOBUSIRI_SITES, USER_SITE_SETTINGS
+
+# Test modules load profiles when they are imported (CRUX = test_site("crux")), before any fixture:
+# give that a fresh Ferret home too, so a developer's own ferret_local (old copies) is never read.
+_IMPORT_HOME = Path(tempfile.mkdtemp(prefix="ferret_tests_home_"))
+(_IMPORT_HOME / "user").mkdir()
+(_IMPORT_HOME / "user" / "config.yaml").write_text(USER_SITE_SETTINGS)
+os.environ["FERRET_HOME"] = str(_IMPORT_HOME)
+os.environ["GLOBUSIRI_CONFIG"] = str(GLOBUSIRI_SITES)
 
 
 @pytest.fixture(autouse=True)

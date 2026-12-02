@@ -93,13 +93,13 @@ collect_host() {   # collect_host: rank 0 at job start, host side (sections of h
     { command -v {{ site.software.launcher }} && {{ site.software.launcher }} --version; } 2>&1 | sect host launcher.txt
 {% endif %}
     apptainer_on_path 2>&1 | sect host apptainer.txt
-{% if site.software.get('image') or site.software.get('cvmfsexec_exe') %}
+{% if site.software.get('image') or cvmfs.exe %}
     {
 {% if site.software.get('image') %}
         stat -c 'image %n size=%s mtime=%Y' "{{ site.software.image }}" 2>&1
 {% endif %}
-{% if site.software.get('cvmfsexec_exe') %}
-        stat -c 'cvmfsexec %n size=%s mtime=%Y' "{{ site.software.cvmfsexec_exe }}" 2>&1
+{% if cvmfs.exe %}
+        stat -c 'cvmfsexec %n size=%s mtime=%Y' "{{ cvmfs.exe }}" 2>&1
 {% endif %}
     } | sect host image.txt
 {% endif %}
@@ -196,8 +196,8 @@ collect_storage() {   # collect_storage <start|end>: inode/byte usage of this jo
         echo "run_dir $(count_tree "$FERRET_RUN_DIR" "$scratch")"
         echo "ferret_scratch $(count_tree "$scratch")"
         for i in $FERRET_RUN_DIR/${FERRET_RECORD_SUBDIRS:-.ferret_no_subdirs}; do [ -d "$i" ] && echo "$(basename "$i") $(count_tree "$i")"; done
-{% if site.software.get('cvmfs_cache') %}
-        echo "cvmfs_cache $(count_tree "{{ site.software.cvmfs_cache }}/${FERRET_JOB_TAG:-none}")"
+{% if cvmfs.count_root %}
+        echo "cvmfs_cache $(count_tree "{{ cvmfs.count_root }}/${FERRET_JOB_TAG:-none}")"
 {% endif %}
         echo "df_inodes $(df -Pi "$FERRET_RUN_DIR" 2>/dev/null | awk 'NR == 2 {print "inodes="$2" iused="$3" ifree="$4}')"
     } 2>&1 | sect storage "usage_$tag.txt"
@@ -249,7 +249,8 @@ apptainer_config() {
 # cvmfs_download.txt: the path a CVMFS download takes from a compute node, one line per try,
 # "where=<host|image> via=<proxy|direct> what=<manifest|catalog> code= bytes= seconds= speed_Bps= url=":
 # the repository manifest (.cvmfspublished, small) and its root file catalog (larger) from each of
-# software.cvmfs_probe_urls, through network.proxy and without it, on the host and inside the image.
+# cvmfs.probe_urls (the pinned cvmfs.server_url first), through network.proxy and without it, on the
+# host and inside the image.
 CVMFS_DOWNLOAD_PROBE='
 probe() {   # probe <via> <what> <url> <curl options...>
     local via=$1 what=$2 url=$3 out; shift 3
@@ -267,9 +268,9 @@ for manifest in $URLS; do
 done
 '
 cvmfs_download_path() {
-    local urls="{{ ((site.get('software') or {}).get('cvmfs_probe_urls') or []) | join(' ') }}"
+    local urls="{{ cvmfs.probe_urls | join(' ') }}"
     local proxy="{{ (site.get('network') or {}).get('proxy') or '' }}" exe
-    [ -n "$urls" ] || { echo "no software.cvmfs_probe_urls for this site"; return 0; }
+    [ -n "$urls" ] || { echo "no cvmfs.probe_urls for this site"; return 0; }
     command -v curl >/dev/null 2>&1 || { echo "no curl on $(hostname -s)"; return 0; }
     # its own time limit (FERRET_PROBE_TIMEOUT, default 600 s): direct tries wait for their connect timeout
     WHERE=host URLS="$urls" PROXY="$proxy" timeout "${FERRET_PROBE_TIMEOUT:-600}" bash -c "$CVMFS_DOWNLOAD_PROBE"

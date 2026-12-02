@@ -64,10 +64,20 @@ class Upkeep:
         }
 
 
-def settings(site: dict) -> dict:
-    """The site's `cvmfs.cache.alien` block, with the upkeep defaults filled in."""
+def settings(site: dict, cache: str | None = None) -> dict:
+    """The site's `cvmfs.cache.alien` block, with the upkeep defaults filled in, and `dir` set to the
+    folder of the named cache (`cache`, else `use`; `dir` alone is the single-cache shorthand)."""
     alien = dict((((site.get("cvmfs") or {}).get("cache") or {}).get("alien")) or {})
     alien["upkeep"] = {**UPKEEP_DEFAULTS, **(alien.get("upkeep") or {})}
+    caches = {str(k): v for k, v in (alien.get("caches") or {}).items() if v}
+    if alien.get("dir"):
+        caches.setdefault("default", alien["dir"])
+    name = cache or alien.get("use") or ("default" if "default" in caches else None)
+    if cache and cache not in caches:
+        raise AlienError(f"no alien cache named {cache!r} in cvmfs.cache.alien.caches"
+                         + (f" (have: {', '.join(caches)})" if caches else ""))
+    alien["dir"] = caches.get(name) if name else None
+    alien["cache_name"] = name
     return alien
 
 
@@ -77,9 +87,10 @@ def resolve(site: dict, action: str, **options) -> Upkeep:
     from .timeutil import parse_duration
     if action not in ACTIONS:
         raise AlienError(f"unknown action {action!r} (one of {', '.join(ACTIONS)})")
-    alien = settings(site)
+    alien = settings(site, options.pop("cache", None))
     up = alien["upkeep"]
-    where = f"cvmfs.cache.alien in the {site.get('profile') or 'site'} profile"
+    where = (f"cvmfs.cache.alien in the {site.get('profile') or 'site'} profile"
+             + (f" (cache {alien['cache_name']})" if alien.get("cache_name") else ""))
     picked, sources = {}, {}
     for key, setting in (("dir", alien.get("dir")), ("group", alien.get("group")),
                          ("queue", up.get("queue") or site.get("default_queue")), ("walltime", up.get("walltime")),
@@ -94,8 +105,8 @@ def resolve(site: dict, action: str, **options) -> Upkeep:
         raise AlienError(f"unknown option(s) {', '.join(sorted(unknown))}")
     folder = str(picked["dir"] or "")
     if not folder:
-        raise AlienError(f"no alien cache folder: set cvmfs.cache.alien.dir for site {site.get('profile')} "
-                         "in user/config.yaml, or give --dir")
+        raise AlienError(f"no alien cache folder: set cvmfs.cache.alien.caches (and use) or .dir for site "
+                         f"{site.get('profile')} in user/config.yaml, or give --cache NAME or --dir")
     if not folder.startswith("/"):
         raise AlienError(f"the alien cache folder must be an absolute path (got {folder!r}, from {sources['dir']})")
     if picked["age_by"] not in AGE_BY:

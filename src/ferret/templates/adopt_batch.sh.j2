@@ -142,6 +142,55 @@ if [ "$FERRET_NODE" != 0 ] && [ -f "$RUN_DIR/ferret_record.sh" ] \
 fi
 {% endif %}
 
+{% if cvmfsexec_exe %}
+# ---- where cvmfsexec's work areas (and the node or task caches) go: cvmfs.cache.base {{ cache.base }} ---
+# job_tmp: the scheduler's per-job folder on this node (removed by the scheduler, even after a failed
+# job); looked for before TMPDIR may be replaced below, as PALS gives the other nodes' leaders their own.
+CVMFS_ROOT=""
+{% if cache.base == 'job_tmp' %}
+for d in{% for p in cache.job_tmp_paths %} "{{ p }}"{% endfor %}; do
+    case "$d" in ""|/var/run/*|/run/*) continue ;; esac
+    [ -d "$d" ] && [ -w "$d" ] && { CVMFS_ROOT="$d/ferret_cvmfs"; break; }
+done
+if [ -z "$CVMFS_ROOT" ]; then
+    CVMFS_ROOT="{{ tmpdir }}/ferret_cvmfs"
+    log "cvmfs: no scheduler job folder on $(hostname) ({{ cache.job_tmp_paths | join(', ') }}); work areas in $CVMFS_ROOT"
+fi
+{% elif cache.base == 'node_local' %}
+CVMFS_ROOT="{{ tmpdir }}/ferret_cvmfs"
+{% elif cache.base == 'lustre' %}
+CVMFS_ROOT="{{ cache.lustre_root }}"
+{% else %}
+CVMFS_ROOT="{{ cache.base }}"
+{% endif %}
+CVMFS_JOB="${PBS_JOBID:-${SLURM_JOB_ID:-local$$}}"
+CVMFS_JOB="${CVMFS_JOB%%.*}"                  # the job number: <root>/<job number>/<area>
+CVMFS_JOB_ROOT="$CVMFS_ROOT/$CVMFS_JOB"
+# whatever this node's leader leaves there goes when it exits (the areas are removed after each try too)
+trap 'rm -rf "$CVMFS_JOB_ROOT" 2>/dev/null' EXIT
+{% if cache.base not in ('job_tmp', 'node_local') %}
+# A shared root (base lustre or a path): the areas of a killed job stay there; node 0 removes your own
+# whose job the scheduler no longer knows (an hour old at least; only when it can ask the scheduler).
+job_is_over() {         # <job number>
+{% if sched == 'slurm' %}
+    command -v squeue >/dev/null 2>&1 && squeue -h -j "$CVMFS_JOB" >/dev/null 2>&1 || return 1
+    [ -z "$(squeue -h -j "$1" 2>/dev/null)" ]
+{% else %}
+    command -v qstat >/dev/null 2>&1 && qstat "$CVMFS_JOB" >/dev/null 2>&1 || return 1   # can ask: own job known
+    ! qstat "$1" >/dev/null 2>&1
+{% endif %}
+}
+if [ "$FERRET_NODE" = 0 ] && [ -d "$CVMFS_ROOT" ]; then
+    for d in "$CVMFS_ROOT"/*/; do
+        id=$(basename "$d")
+        [[ "$id" =~ ^[0-9]+$ ]] && [ "$id" != "$CVMFS_JOB" ] && [ -O "$d" ] || continue
+        [ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue
+        if job_is_over "$id"; then rm -rf "$d" && log "cvmfs: removed the work areas of ended job $id in $CVMFS_ROOT"; fi
+    done
+fi
+{% endif %}
+{% endif %}
+
 # ---- TMPDIR: one the container can see -----------------------------------------------------------
 # Crux 2026-11-30 (job 382015): PALS sets TMPDIR=/var/run/palsd/<id>/tmp, which is not inside the
 # container, so cvmfsexec wrote its helper files to / ("Read-only file system"). A TMPDIR that is
@@ -287,6 +336,7 @@ STARTER="$SCRATCH/tasks.$RANK.sh"
     printf 'DONE_FILE=%q JOBINFO=%q MEASURE=%q CGROUPS=%q JOB_CGROUP=%q JOB_CGROUP_SEEN=%q\n' \
         "$DONE_FILE" "$SCRATCH/jobinfo" {{ 1 if record_usage else 0 }} {{ 1 if record_nodes else 0 }} "$JOB_CGROUP" "$JOB_CGROUP_SEEN"
     printf 'NETWORK_FILE=%q\n' "$NETWORK_FILE"
+    printf 'TASK_MOUNT=%q\n' "{% if cvmfsexec_exe and ferret_mount and cache.mode == 'task' %}$SCRATCH/task_mount.$RANK.sh{% endif %}"   # cvmfs.cache.mode task
     printf 'OWN_DIR=%q DIR_PREFIX=%q WORK_DIR=%q TASK_LOG=%q SCRATCH_NAME=%q\n' {{ 1 if task_own_dir else 0 }} \
         {{ tasks.folder | tojson }} {{ tasks.work_dir | tojson }} {{ tasks.log | tojson }} {{ scratch_dir | tojson }}
     # walltime_stop (the job script's FERRET_STOP_*): when and how this node's tasks are stopped
@@ -384,6 +434,7 @@ show_log() {        # <task> <log> <pid>: the log, as it grows, on the job's out
 }
 start_task() {      # <local number>: one task in the background
     local i=$1 task=$(( FIRST_TASK + $1 )) cmd=("${RUN[@]}") mine
+    [ -n "$TASK_MOUNT" ] && cmd=(bash "$TASK_MOUNT" "$task" "${cmd[@]}")    # its own /cvmfs mount and cache
     if [ "${#CPUS[@]}" -gt 0 ]; then
         mine=$(IFS=,; echo "${CPUS[*]:$(( i * CPUS_PER_TASK )):$CPUS_PER_TASK}")
         cmd=(taskset -c "$mine" "${cmd[@]}")
@@ -547,26 +598,83 @@ find_apptainer() {
 JOB_PWD="$PWD"
 
 {% if ferret_mount %}
-# software.mount_cvmfs: ferret - the lines of the usatlas mount_cvmfs.sh, run inside the image as
-# `bash <this file> <work area> <payload>`: the self-extracting cvmfsexec (copied in as `cvmfsexec`)
-# is run directly; it unpacks itself and mounts the repositories, then runs the payload.
+# cvmfs.mount: ferret - Ferret runs the self-extracting cvmfsexec itself, inside the image (job format 32).
 MOUNT_SCRIPT="$SCRATCH/mount_cvmfs.$RANK.sh"
 cat > "$MOUNT_SCRIPT" <<'MOUNT'
 #! /bin/bash
-# written by Ferret's batch script (site profile: software.mount_cvmfs, cvmfs_server_url, cvmfs_repos, mount_env)
-jobtmp=$1
+# written by Ferret's batch script (site profile: cvmfs.exe, repos, mount_env, server_url, http_proxy,
+# cache, client). `bash <this file> <work area> <payload...>`: the self-extracting cvmfsexec copied
+# into the work area unpacks itself (cvmfsexec -v: it mounts nothing), Ferret's lines go into the
+# unpacked dist/etc/cvmfs/default.local, and the next run, which reuses the unpacked copy (it is newer
+# than the file), mounts the repositories and runs the payload. Ferret unpacks nothing itself.
+area=$1
 shift
 cmd=("$@")
-export FERRET_CVMFS_WORK=$jobtmp       # for Ferret's cvmfs_check.sh: cvmfsexec's cache is under it
+export FERRET_CVMFS_WORK=$area         # for Ferret's cvmfs_check.sh
+{% if cache.mode in ('node', 'task') %}
+export FERRET_CVMFS_CACHE_DIR=$area/cache
+{% elif not alien.write %}
+export FERRET_CVMFS_CACHE_DIR=$area/upper
+{% else %}
+export FERRET_CVMFS_CACHE_DIR=""       # the shared alien cache: not measured from a job
+{% endif %}
+{% if cache.mode == 'alien' and alien.write and alien.group_writable %}
+umask 002                              # files added to the shared alien cache stay usable by the group
+{% endif %}
 {% for k, v in mount_env.items() %}
 export {{ k }}={{ v | tojson }}
 {% endfor %}
-{% if cvmfs_server_url %}
-CVMFS_SERVER_URL='{{ cvmfs_server_url }}'
-{% endif %}
 export CVMFS_REPOS="{{ cvmfs_repos | join(' ') }}"
-$jobtmp/cvmfsexec $CVMFS_REPOS -- "${cmd[@]}"
+if ! "$area/cvmfsexec" -v > "$area/cvmfsexec_version.txt" 2>&1; then
+    echo "[ferret batch] cvmfsexec -v failed in $area: $(tail -n 3 "$area/cvmfsexec_version.txt" | tr '\n' ' ')" >&2
+    exit 1
+fi
+local_file="$area/.cvmfsexec/dist/etc/cvmfs/default.local"
+[ -f "$local_file" ] || { echo "[ferret batch] no $local_file after cvmfsexec unpacked itself" >&2; exit 1; }
+mkdir -p "$area/cache" "$area/workspace" "$area/upper"
+cat >> "$local_file" <<FERRET_LOCAL
+{% for line in local_lines %}
+{{ line }}
+{% endfor %}
+FERRET_LOCAL
+touch "$area/.cvmfsexec"               # newer than the copied file: the next run reuses this unpacked copy
+exec "$area/cvmfsexec" $CVMFS_REPOS -- "${cmd[@]}"
 MOUNT
+{% if cache.mode == 'task' and cvmfsexec_exe %}
+
+# cvmfs.cache.mode task: each task mounts /cvmfs itself, with its own cache, in <job root>/task<T>-<try>.
+# The task starter runs `bash <this file> <task> <command...>`; a mount that never starts the command is
+# tried again only cvmfs.task_mount_retries times (inside the container), then the task ends with
+# {{ job_exit.cvmfs_not_mounted }}. The work area goes when the task ends, however it ends.
+TASK_MOUNT_SCRIPT="$SCRATCH/task_mount.$RANK.sh"
+{
+    echo '#!/bin/bash'
+    printf 'root=%q exe=%q mount=%q check=%q tries=%q\n' "$CVMFS_JOB_ROOT" "{{ cvmfsexec_exe }}" "$MOUNT_SCRIPT" \
+        "$SCRATCH/cvmfs_check.sh" "{{ task_mount_retries }}"
+    cat <<'TASKMOUNT'
+task=$1
+shift
+area=""
+trap 'exit 143' TERM
+trap '[ -n "$area" ] && rm -rf "$area"' EXIT
+for (( try = 0; try <= tries; try++ )); do
+    area="$root/task$task-$try"
+    rm -rf "$area"
+    mkdir -p "$area" && cp -f "$exe" "$area/cvmfsexec" || { echo "[ferret batch] task $task: cannot prepare $area" >&2; exit {{ job_exit.no_job_tmp }}; }
+    if [ "$task" = 0 ] && [ -f "$check" ]; then         # one task says what CVMFS cost (the others mount alike)
+        CHECK="$check" bash "$mount" "$area" bash -c ': > "$1"; shift; bash "$CHECK" mount; "$@"; rc=$?; bash "$CHECK" end; exit $rc' _ "$area/started" "$@"
+    else
+        bash "$mount" "$area" bash -c ': > "$1"; shift; exec "$@"' _ "$area/started" "$@"
+    fi
+    rc=$?
+    [ -e "$area/started" ] && exit "$rc"                # the command ran: its exit code, no retry
+    echo "[ferret batch] task $task: its own /cvmfs did not mount (try $(( try + 1 )) of $(( tries + 1 )), exit $rc)" >&2
+    rm -rf "$area"
+done
+exit {{ job_exit.cvmfs_not_mounted }}
+TASKMOUNT
+} > "$TASK_MOUNT_SCRIPT"
+{% endif %}
 {% endif %}
 
 # Inside the container, rank 0 (the nodes mount alike), `bash cvmfs_check.sh <phase> [<root>]`:
@@ -603,8 +711,8 @@ for repo in sorted(glob.glob(os.path.join(root, "*.*"))):
           f"speed_kbs={c['speed']} hitrate={c['hitrate']}% io_errors={c['nioerr']} timeouts={c['timeout']} "
           f"catalogs={c['nclg']} open_files={c['usedfd']}")
 PY
-# cvmfsexec keeps its cache under its work area (FERRET_CVMFS_WORK, set by the mount lines)
-cache=${FERRET_CVMFS_WORK:+$FERRET_CVMFS_WORK/.cvmfsexec/dist/var/lib/cvmfs}
+# the cache folder the mount lines name (FERRET_CVMFS_CACHE_DIR; empty for the shared alien cache)
+cache=${FERRET_CVMFS_CACHE_DIR-${FERRET_CVMFS_WORK:+$FERRET_CVMFS_WORK/.cvmfsexec/dist/var/lib/cvmfs}}
 if [ -n "$cache" ] && [ -d "$cache" ]; then
     echo "[ferret batch] cvmfs cache at $phase: $(du -sk "$cache" 2>/dev/null | cut -f1) kB in $cache ($(df -PTk "$cache" 2>/dev/null | awk 'NR == 2 {print $2 ", " $5 " kB free"}'))" >&2
 fi
@@ -617,7 +725,7 @@ container_payload() {   # <file>: the script for inside the container: go to JOB
         printf 'cd %q || { echo "[ferret batch] cannot enter %s inside the container" >&2; exit {{ job_exit.no_job_dir }}; }\n' "$JOB_PWD" "$JOB_PWD"
         echo 'echo "[ferret batch] inside the container: working directory $(pwd)" >&2'
         echo "$INSIDE_LINES"
-{% if cvmfsexec_exe %}
+{% if cvmfsexec_exe and cache.mode != 'task' %}
         if [ "$RANK" = 0 ]; then                  # one node says it: they mount alike
             printf 'bash %q mount\n' "$CVMFS_CHECK"
             printf '%q ' "${RUN[@]}"; echo
@@ -640,6 +748,24 @@ add_bind() {            # <dir>: -B dir once, skipped when an earlier bind alrea
     bound+=("$d"); binds+=(-B "$d")
 }
 
+keep_default_local() {  # <work area> <dest>: the default.local the mount used (Ferret's lines at its end)
+    local f="$1/.cvmfsexec/dist/etc/cvmfs/default.local"
+    [ -f "$f" ] && mkdir -p "$2" && cp -f "$f" "$2/default.local" 2>/dev/null
+    return 0
+}
+
+alien_usable() {        # <folder> <read|write>: an alien cache this job can use (cvmfs.cache.alien)
+    if [ ! -d "$1/txn" ] || [ ! -r "$1" ] || [ ! -x "$1" ]; then
+        log "ERROR: the alien cache $1 is missing or not readable (cvmfs.cache.alien; ferret cvmfs alien check)"
+        return 1
+    fi
+    if [ "$2" = write ] && [ ! -w "$1/txn" ]; then
+        log "ERROR: the alien cache $1: txn/ is not writable for $(id -un) (write: true; ferret cvmfs alien check)"
+        return 1
+    fi
+    log "cvmfs: alien cache $1 ($2)"
+}
+
 keep_mount_logs() {     # <cvmfsexec dir> <dest>: its small text files (CVMFS client logs), for results.tgz
     local f
     mkdir -p "$2" || return 0
@@ -656,7 +782,7 @@ mount_context() {       # <file> <command...>: what a failed mount ran with, to 
         echo "fuse: $(ls -l /dev/fuse 2>&1)"
         echo "user namespaces: max_user_namespaces=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo ?)"
         echo "limits: $(ulimit -a 2>/dev/null | tr '\n' ';')"
-        echo "cache: $(df -h "{{ cvmfs_cache }}" 2>/dev/null | tail -n 1)"
+        echo "cache: $(df -h "$CVMFS_ROOT" 2>/dev/null | tail -n 1)"
         echo "apptainer: $("$1" --version 2>&1 | head -n 1)"
         echo "environment (values of names with TOKEN, SECRET, PASSWORD, KEY, CREDENTIAL or COOKIE hidden):"
         env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|COOKIE)[^=]*)=.*/\1=<hidden>/I; s/^/  /'
@@ -703,14 +829,37 @@ run_in_apptainer() {
     # exit 16 "Failed to initialize root file catalog"), keep cvmfsexec's logs, check the CVMFS
     # servers from this node, and try again the ways the site profile lists; the script's own
     # failure is never retried.
-    local jobroot="{{ cvmfs_cache }}/$(echo "${PBS_JOBID:-${SLURM_JOB_ID:-local$$}}" | tr -cd '[:alnum:]_-')"
+    # The work areas: <cvmfs.cache.base>/<job number>/{node,alien}<N>-<try> (task<T>-<try> per task).
     local inner="$SCRATCH/inner.$RANK.sh" started="$SCRATCH/started.$RANK" rc=1 how jobtmp
-    local exe
+    local exe area_kind="{{ 'alien' if cache.mode == 'alien' else 'node' }}"
     exe="$(command -v apptainer || command -v singularity)"
+    mkdir -p "$CVMFS_JOB_ROOT" || { log "ERROR: cannot create $CVMFS_JOB_ROOT (cvmfs.cache.base)"; return {{ job_exit.no_job_tmp }}; }
+    add_bind "$CVMFS_JOB_ROOT"
+    add_bind "$(dirname "{{ cvmfsexec_exe }}")"
+{% if cache.mode == 'alien' %}
+    # the alien cache (cvmfs.cache.alien {{ alien.use }}{% if alien.lower %} over {{ alien.lower }}{% endif %}): there and usable, or the job stops
+    alien_usable "{{ alien.dir }}" {{ 'write' if alien.write else 'read' }} || return {{ job_exit.no_alien_cache }}
+    add_bind "{{ alien.dir }}"
+{% if alien.lower_dir %}
+    alien_usable "{{ alien.lower_dir }}" read || return {{ job_exit.no_alien_cache }}
+    add_bind "{{ alien.lower_dir }}"
+{% endif %}
+{% endif %}
+{% if cache.mode == 'task' and ferret_mount %}
+    # cvmfs.cache.mode task: no mount here; the task starter gives each task its own (task_mount.<N>.sh)
+    add_bind "$(dirname "$SCRATCH")"
     container_payload "$inner"
-    record_container cvmfsexec "image=$image" "cvmfs=mounted in the image by {{ cvmfsexec_name }}"
+    record_container cvmfsexec "image=$image" "cvmfs=mounted by each task with {{ cvmfsexec_name }} (cache mode task)"
+    log "node $RANK: $payload in $image, each task mounting /cvmfs with its own cache, on $(hostname)"
+    "$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" "$inner"
+    rc=$?
+    rmdir "$CVMFS_JOB_ROOT" 2>/dev/null
+    return $rc
+{% else %}
+    container_payload "$inner"
+    record_container cvmfsexec "image=$image" "cvmfs=mounted in the image by {{ cvmfsexec_name }} (cache mode {{ cache.mode }})"
     for how in first{% for r in mount_retries %} {{ r }}{% endfor %}; do
-        jobtmp="$jobroot/adopt$RANK-$how"
+        jobtmp="$CVMFS_JOB_ROOT/$area_kind$RANK-$how"
         rm -rf "$jobtmp"; rm -f "$started"
 {% if ferret_mount %}
         # as mount_cvmfs.sh: the self-extracting cvmfsexec, copied in as `cvmfsexec`, run directly
@@ -735,18 +884,19 @@ run_in_apptainer() {
                              "$inner" 2> "$RUN_DIR/cvmfs_mount_debug.$RANK.log" ;;
         esac
         rc=$?
+        keep_default_local "$jobtmp" "$RUN_DIR/cvmfsexec_logs/$area_kind$RANK-$how"
         if [ -e "$started" ]; then                       # the script ran: its exit code, no retry
 {% if mount_debug %}
             # the CVMFS client's own logs of a mount that worked (servers, proxy, GeoAPI), as they
             # stand at the end of the job, beside those of failed tries (log.mount_debug, full level)
-            keep_mount_logs "$jobtmp/.cvmfsexec/log" "$RUN_DIR/cvmfsexec_logs/node$RANK-$how"
+            keep_mount_logs "$jobtmp/.cvmfsexec/log" "$RUN_DIR/cvmfsexec_logs/$area_kind$RANK-$how"
 {% endif %}
             rm -rf "$jobtmp" 2>/dev/null || true
             return $rc
         fi
 {% if mount_debug %}
-        keep_mount_logs "$jobtmp" "$RUN_DIR/cvmfsexec_logs/node$RANK-$how"
-        mount_context "$RUN_DIR/cvmfsexec_logs/node$RANK-$how/context.txt" "${cmd[@]}"
+        keep_mount_logs "$jobtmp" "$RUN_DIR/cvmfsexec_logs/$area_kind$RANK-$how"
+        mount_context "$RUN_DIR/cvmfsexec_logs/$area_kind$RANK-$how/context.txt" "${cmd[@]}"
 {% endif %}
         rm -rf "$jobtmp" 2>/dev/null || true
         log "node $RANK: the container did not start the script (exit $rc): /cvmfs did not mount"
@@ -754,6 +904,7 @@ run_in_apptainer() {
     done
     log "ERROR: /cvmfs could not be mounted ({{ (['first'] + mount_retries) | length }} tries); the script did not run.{% if mount_debug %} cvmfsexec's logs: cvmfsexec_logs/ (in results.tgz){% else %} For cvmfsexec's logs, submit again with --output log.mount_debug=on{% endif %}"
     return $rc
+{% endif %}
 {% else %}
     log "ERROR: no /cvmfs on $(hostname) and no cvmfsexec for this site"; return {{ job_exit.no_cvmfs }}
 {% endif %}

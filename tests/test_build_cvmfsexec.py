@@ -62,7 +62,7 @@ def test_builds_and_installs_under_a_new_name_and_never_overwrites(tmp_path, rep
     assert new.exists() and os.access(new, os.X_OK)
     info = (dest / "cvmfsexec_4.99_el9.info").read_text()
     assert "cvmfsexec=4.99 (v4.99," in info and "cvmfs_client=2.13.2" in info and "machine=rhel9-x86_64" in info
-    assert "cvmfsexec_exe: " + str(new) in res.stdout and "cvmfsexec_name: cvmfsexec_4.99_el9" in res.stdout
+    assert "exe: " + str(new) in res.stdout and "exe_name: cvmfsexec_4.99_el9" in res.stdout
     assert not list((tmp_path / "tmp").iterdir())                           # the work folder is gone
     assert not [p for p in dest.iterdir() if p.name.startswith(".")]        # no temporary file left
     # the same build again: nothing to do; a different file of that name: never overwritten

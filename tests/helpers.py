@@ -47,7 +47,8 @@ sites:
   crux:
     software:
       image: /images/el9.sif
-      cvmfsexec_exe: /images/cvmfsexec_4.51_el9
+    cvmfs:
+      exe: /images/cvmfsexec_4.51_el9
 """
 
 
@@ -95,6 +96,10 @@ def fake_cvmfsexec(path, mount_fail: str = "") -> None:
     import tarfile
     from pathlib import Path
     inner = ('#!/bin/bash\nHERE=$(cd "$(dirname "$0")" && pwd)\n'
+             '[ "${1:-}" = -v ] && { echo 4.51; exit 0; }\n'          # cvmfsexec -v: its version, no mount
+             # what the client would read: the server, proxy and cache lines of default.local
+             'grep -E "^CVMFS_(SERVER_URL|HTTP_PROXY|CACHE_BASE|ALIEN_CACHE|CACHE_PRIMARY)" "$HERE/dist/etc/cvmfs/default.local"'
+             ' > "$HERE/log/config_seen.txt" 2>/dev/null || mkdir -p "$HERE/log"\n'
              'mkdir -p "$HERE/log" && echo "(atlas.cern.ch) CernVM-FS: using HTTP proxy server(s) $http_proxy from'
              ' http_proxy environment" > "$HERE/log/atlas.cern.ch.log"\n'
              + (f'[ -n "${{{mount_fail}:-}}" ] && {{ echo "Failed to initialize root file catalog (16)" >&2; exit 16; }}\n'
@@ -108,6 +113,10 @@ def fake_cvmfsexec(path, mount_fail: str = "") -> None:
         d = tarfile.TarInfo("dist/etc/cvmfs")
         d.type, d.mode = tarfile.DIRTYPE, 0o755
         tar.addfile(d)
+        local = b'CVMFS_HTTP_PROXY="auto;DIRECT"\n'                # what makedist writes there
+        f = tarfile.TarInfo("dist/etc/cvmfs/default.local")
+        f.size, f.mode = len(local), 0o644
+        tar.addfile(f, io.BytesIO(local))
     header = ('#!/bin/bash\nBASEDIR="$(cd `dirname $0` && pwd)"\nBASE="$BASEDIR/.cvmfsexec"\n'
               'if [ $0 -nt $BASE ]; then\nrm -rf $BASE\nmkdir $BASE\n'
               'TAR_START="`awk \'/^__TAR_BELOW__/ {print NR + 1; exit 0; }\' $0`"\n'
@@ -284,7 +293,10 @@ def crux_site(tmp_path, apptainer: str = RUN_AFTER_IMAGE, *, by_module: bool = F
     (fake / "apptainer").write_text("#!/bin/bash\n" + apptainer)
     (fake / "apptainer").chmod(0o755)
     fake_cvmfsexec(tmp_path / "cvmfsexec_4.51_el9")
-    site["software"].update(apptainer_paths=[] if by_module else [str(fake)], cvmfs_cache=str(tmp_path / "cache"),
-                            cvmfsexec_exe=str(tmp_path / "cvmfsexec_4.51_el9"), cvmfs_probe=str(tmp_path / "no-cvmfs"),
+    site["software"].update(apptainer_paths=[] if by_module else [str(fake)],
                             **({"host_module_sets": [["load apptainer"]]} if by_module else {}), **software)
+    cvmfs = site.setdefault("cvmfs", {})
+    cvmfs.update(exe=str(tmp_path / "cvmfsexec_4.51_el9"), probe=str(tmp_path / "no-cvmfs"))
+    # the work areas under tmp_path (base: a folder), not the scheduler's job folder
+    cvmfs.setdefault("cache", {}).update(base=str(tmp_path / "cache"))
     return site

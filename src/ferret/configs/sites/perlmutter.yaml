@@ -112,12 +112,7 @@ software:
     - /cvmfs/atlas.cern.ch/repo/containers/sw/apptainer/x86_64-el7/current/bin
   host_module_sets: []             # no module needed
   image: /cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-almalinux9
-  cvmfs_probe: /cvmfs/atlas.cern.ch/repo
-  cvmfs_cache: null                # native CVMFS: no private cvmfsexec copies
-  cvmfs_cache_follow_globusiri: false
-  cvmfsexec_exe: null
   container_binds: [/global, /pscratch]
-  cvmfs_probe_urls: []             # native CVMFS through NERSC's squids; nothing to probe
   atlas_local_root_base: /cvmfs/atlas.cern.ch/repo/ATLASLocalRootBase
   # How jobs that need an ATLAS container (preset atlas) enter it: ALRB, as on a Perlmutter login
   #   source /global/cfs/cdirs/atlas/scripts/setupATLAS.sh; export TMPDIR=/tmp/$USER
@@ -152,3 +147,11 @@ error_hints:
   - match: 'No available NERSC-hour balance information for user'
     hint: "NERSC has no balance for you on project {project}: you may not be a member of it, or the project name is wrong (--set resources.project=<repo>)"
     final: true
+
+# ---- CVMFS: native on every node (docs.nersc.gov/services/cvmfs); no cvmfsexec ------------------------
+cvmfs:
+  exe: null
+  probe: /cvmfs/atlas.cern.ch/repo
+  probe_urls: []                   # native CVMFS through NERSC's squids; nothing to probe
+  cache:
+    lustre_follow_globusiri: false # no private cvmfsexec copies

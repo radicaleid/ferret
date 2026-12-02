@@ -23,10 +23,35 @@ def site_name(args) -> str:
     return args.site if isinstance(args.site, str) and args.site else default_site_name()
 
 
+def apply_site_sets(site: dict, sets: list[str]) -> dict:
+    """--site-set KEY=VALUE: a site-profile setting changed for this command only (dotted key, the
+    value read as YAML: 'true', '4000', '[a, b]', 'null'). A key that is not in the profile is refused,
+    so a typo cannot pass silently."""
+    import yaml
+    for item in sets:
+        key, sep, raw = item.partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"ferret: --site-set {item!r}: use KEY=VALUE (e.g. cvmfs.cache.mode=task)")
+        parts, node = key.strip().split("."), site
+        for p in parts[:-1]:
+            if not isinstance(node.get(p), dict):
+                raise SystemExit(f"ferret: --site-set {key}: the profile has no section {p!r} there")
+            node = node[p]
+        if parts[-1] not in node:
+            raise SystemExit(f"ferret: --site-set {key}: no such setting in the site profile "
+                             f"(have: {', '.join(sorted(node))})")
+        node[parts[-1]] = yaml.safe_load(raw) if raw.strip() else None
+        site.setdefault("_site_sets", []).append(f"{key.strip()}={raw}")
+    if sets:                                       # said even for quiet commands: the profile was changed
+        note(f"[ferret] site settings for this command: {', '.join(site['_site_sets'])}")
+    return site
+
+
 def site_for(args, quiet: bool = False, name: str | None = None) -> dict:
     """Site profile (`name`, else this command's) overlaid with the GlobusIRI sites.yaml that
     `globusiri submit` will use, unless --no-globusiri-sites."""
     site = load_site(name or site_name(args), args.site_file)
+    site = apply_site_sets(site, getattr(args, "site_set", None) or [])
     if args.no_globusiri_sites:
         return site
     site = apply_globusiri_sites(site, globusiri_sites_path(args.globusiri_sites))

@@ -162,9 +162,10 @@ def test_setup_commands_run_inside_before_the_script(tmp_path):
 
 # ======================================================================== Crux: apptainer + cvmfsexec
 def test_crux_mounts_cvmfs_with_the_lines_of_mount_cvmfs_sh(tmp_path):
-    """software.mount_cvmfs: ferret - the batch script writes the lines of the usatlas mount_cvmfs.sh and
-    runs them inside the image: the self-extracting cvmfsexec copied in as `cvmfsexec` and run directly,
-    with CVMFS_SERVER_URL, CVMFS_REPOS and the profile's mount_env (none shipped). Crux 2026-11-26: the mount script started
+    """cvmfs.mount: ferret - the batch script runs the self-extracting cvmfsexec itself inside the image:
+    copied in as `cvmfsexec`, it unpacks itself (-v), Ferret's lines go into its default.local (pinned
+    server and proxy, the cache), then it mounts CVMFS_REPOS and runs the payload, with the profile's
+    mount_env (none shipped; job format 32). Crux 2026-11-26: the mount script started
     the script in cvmfsexec's work area (removed afterwards); it now runs in the run directory, each
     directory is mounted once, and with log.mount_debug the CVMFS client logs come back too."""
     text = batch.render(CRUX)
@@ -172,10 +173,12 @@ def test_crux_mounts_cvmfs_with_the_lines_of_mount_cvmfs_sh(tmp_path):
     assert "#PBS -l select=1:system=crux" in text and "#PBS -l filesystems=home:eagle" in text
     assert "proxy.alcf.anl.gov" in text and "module load apptainer" in text
     mount = text[text.index("<<'MOUNT'\n") + 9:text.index("\nMOUNT\n")]
-    assert "CVMFS_SERVER_URL='http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@'" in mount
+    assert '"$area/cvmfsexec" -v' in mount and 'touch "$area/.cvmfsexec"' in mount        # unpacks itself first
+    assert "CVMFS_SERVER_URL='http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@'" in mount     # into default.local
+    assert "CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'" in mount and 'CVMFS_CACHE_BASE="${area}/cache"' in mount
     assert ('export CVMFS_REPOS="config-osg.opensciencegrid.org atlas.cern.ch atlas-condb.cern.ch '
             'atlas-nightlies.cern.ch sft.cern.ch sft-nightlies.cern.ch unpacked.cern.ch"') in mount
-    assert mount.rstrip().endswith('$jobtmp/cvmfsexec $CVMFS_REPOS -- "${cmd[@]}"')
+    assert mount.rstrip().endswith('exec "$area/cvmfsexec" $CVMFS_REPOS -- "${cmd[@]}"')
     assert "tar -xzf" not in text and "__TAR_BELOW__" not in text           # Ferret unpacks nothing
     # like the old mount script: go to cvmfsexec's work area first (bash <mount script> <work area> <payload>)
     site = crux_site(tmp_path, RUN_IN_WORK_AREA, mount_env={"MOUNT_EXAMPLE": "from the profile"})
@@ -191,7 +194,7 @@ def test_crux_mounts_cvmfs_with_the_lines_of_mount_cvmfs_sh(tmp_path):
     log = run_dir / "cvmfsexec_logs" / "node0-first" / "atlas.cern.ch.log"
     assert "using HTTP proxy server(s) http://proxy.alcf.anl.gov:3128 from http_proxy environment" in log.read_text()
     args = (tmp_path / "args").read_text()
-    assert f"{IMAGE} bash " in args and "/.ferret/mount_cvmfs.0.sh " in args and "/adopt0-first " in args
+    assert f"{IMAGE} bash " in args and "/.ferret/mount_cvmfs.0.sh " in args and "/node0-first " in args
     binds = re.findall(r"-B (\S+)", args)
     # each directory once; the run directory is under a mounted one (/tmp here, /lus/eagle on Crux): not again
     assert len(binds) == len(set(binds)) and str(run_dir) not in binds and "/tmp" in binds
@@ -303,7 +306,7 @@ def test_a_failed_mount_is_tried_again_and_its_logs_and_context_come_back(tmp_pa
     names = tar_names(run_dir / "results.tgz")
     assert "cvmfsexec_logs/node0-first/cvmfs_logs_atlas.log" in names              # the mount's own log
     ctx = (run_dir / "cvmfsexec_logs" / "node0-first" / "context.txt").read_text()  # what it ran with
-    assert "command:" in ctx and "mount_cvmfs.0.sh" in ctx and "adopt0-first" in ctx
+    assert "command:" in ctx and "mount_cvmfs.0.sh" in ctx and "node0-first" in ctx
     assert "fuse:" in ctx and "user namespaces:" in ctx and "http_proxy=http://proxy.alcf.anl.gov:3128" in ctx
     assert "MY_ACCESS_TOKEN=<hidden>" in ctx and "abc123" not in ctx
 
@@ -360,4 +363,4 @@ def test_the_cvmfs_check_names_each_repositorys_server_and_proxy_and_what_it_cos
     assert " via " not in out and "cvmfs atlas.cern.ch at end: downloads=5210 " in out and "cvmfs cache at end: " in out
     # the job runs it after the mount and again when the script ends, keeping the script's exit code
     assert "printf 'bash %q mount\\n' \"$CVMFS_CHECK\"" in text and "printf 'bash %q end\\n' \"$CVMFS_CHECK\"" in text
-    assert "export FERRET_CVMFS_WORK=$jobtmp" in text
+    assert "export FERRET_CVMFS_WORK=$area" in text and "export FERRET_CVMFS_CACHE_DIR=$area/cache" in text

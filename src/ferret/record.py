@@ -34,6 +34,22 @@ ARCHIVE = "jobrecord.tgz"           # what the job stages out
 
 # ======================================================================== in the job
 
+def _cvmfs_facts(site: dict) -> dict:
+    """What the collectors need from the cvmfs: block: the cvmfsexec file, the shared cache root to
+    count (base lustre), and the URLs to time: probe_urls plus the pinned server's atlas.cern.ch manifest."""
+    from .cvmfs_config import CvmfsSettingError, resolve
+    try:
+        cv = resolve(site)
+    except CvmfsSettingError:
+        return {"exe": None, "count_root": None, "probe_urls": []}
+    urls = list(cv["probe_urls"])
+    if cv["server_url"] and "@fqrn@" in cv["server_url"]:
+        pinned = cv["server_url"].replace("@fqrn@", "atlas.cern.ch").rstrip("/") + "/.cvmfspublished"
+        urls = [pinned] + [u for u in urls if u != pinned]
+    return {"exe": cv["exe"], "count_root": cv["cache"]["lustre_root"] if cv["cache"]["base"] == "lustre" else None,
+            "probe_urls": urls}
+
+
 def collectors(site: dict, run_name: str, parts: list[str] | tuple[str, ...] = PARTS) -> str:
     """The collector functions for a site (bash, to be sourced by a job script); `ferret_record`
     collects only `parts` (default: all; outputs.record_parts() for an adopted job)."""
@@ -43,7 +59,7 @@ def collectors(site: dict, run_name: str, parts: list[str] | tuple[str, ...] = P
         raise ValueError(f"unknown job-record part(s) {', '.join(unknown)} (parts: {', '.join(PARTS)})")
     project_root = (site.get("storage") or {}).get("project_root") or "$FERRET_RUN_DIR"
     return env().get_template("jobinfo.sh.j2").render(site=site, sched=for_site(site), run_name=run_name,
-                                                       project_root=project_root,
+                                                       project_root=project_root, cvmfs=_cvmfs_facts(site),
                                                        parts=[p for p in PARTS if p in parts])
 
 

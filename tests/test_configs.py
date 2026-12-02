@@ -352,13 +352,12 @@ def test_globusiri_overlays(tmp_path, monkeypatch):
     site = apply_globusiri_sites(SITE, GLOBUSIRI_SITES_FULL)
     assert site["_globusiri"]["error"] is None
     assert site["storage"]["work_root"] == "/lus/eagle/projects/MyProject/auser/IRI_workdir/jobs"
-    # the cvmfsexec cache sits beside GlobusIRI's job directories (crux.yaml follows its work_dir)
-    assert site["software"]["cvmfs_cache"] == "/lus/eagle/projects/MyProject/auser/IRI_workdir/cvmfsexec_cache"
-    assert "software.cvmfs_cache=/lus/eagle/projects/MyProject/auser/IRI_workdir/cvmfsexec_cache" \
+    # cache base lustre sits beside GlobusIRI's job directories (crux.yaml follows its work_dir)
+    assert site["cvmfs"]["cache"]["lustre_root"] == "/lus/eagle/projects/MyProject/auser/IRI_workdir/cvmfsexec_cache"
+    assert "cvmfs.cache.lustre_root=/lus/eagle/projects/MyProject/auser/IRI_workdir/cvmfsexec_cache" \
         in site["_globusiri"]["applied"]
-    pinned = copy.deepcopy(SITE); pinned["software"]["cvmfs_cache_follow_globusiri"] = False
-    assert apply_globusiri_sites(pinned, GLOBUSIRI_SITES_FULL)["software"]["cvmfs_cache"] == \
-        SITE["software"]["cvmfs_cache"]                                       # the profile's own path
+    pinned = copy.deepcopy(SITE); pinned["cvmfs"]["cache"].update(lustre_follow_globusiri=False, lustre_root="/own")
+    assert apply_globusiri_sites(pinned, GLOBUSIRI_SITES_FULL)["cvmfs"]["cache"]["lustre_root"] == "/own"
     assert site["batch"]["account"] == "MyProject" and site["batch"]["custom_attributes"]["filesystems"] == "home:eagle"
     missing = apply_globusiri_sites(dict(SITE, globusiri_site="NOPE"), GLOBUSIRI_SITES_FULL)
     assert "not in" in missing["_globusiri"]["error"]
@@ -366,7 +365,7 @@ def test_globusiri_overlays(tmp_path, monkeypatch):
     s = apply_globusiri_sites(copy.deepcopy(PM), GLOBUSIRI_SITES_FULL)
     assert s["_globusiri"]["error"] is None
     assert s["batch"]["account"] == "m0000" and s["batch"]["resources"]["constraint"] == "cpu"
-    assert s["storage"]["work_root"].startswith("/pscratch/sd/a/auser/") and s["software"]["cvmfs_cache"] is None
+    assert s["storage"]["work_root"].startswith("/pscratch/sd/a/auser/") and not s["cvmfs"]["cache"].get("lustre_root")   # native CVMFS: no cvmfsexec cache
     assert s["_globusiri"]["iri"]["base_url"] == "https://api.iri.nersc.gov"
     # ---- one sites yaml lookup honours globusiri config
     tmp_path = base / "3"
@@ -413,7 +412,7 @@ def test_retired_names_warn_once(monkeypatch, capsys):
 
 
 def test_the_project_paths_a_profile_needs(tmp_path, capsys):
-    """The Crux profile ships no project paths (required_settings: software.image, cvmfsexec_exe):
+    """The Crux profile ships no project paths (required_settings: software.image, cvmfs.exe):
     without them a job in a container is refused naming the keys and the user/config.yaml lines,
     `vet` lists them, and --container none still works. Set, el9 follows software.image."""
     import os
@@ -422,19 +421,19 @@ def test_the_project_paths_a_profile_needs(tmp_path, capsys):
     home = Path(os.environ["FERRET_HOME"])
     _user_config(home, {})                                     # a person who has set nothing yet
     crux = test_site("crux")
-    assert set(site.missing_settings(crux)) == {"software.image", "software.cvmfsexec_exe"}
+    assert set(site.missing_settings(crux)) == {"software.image", "cvmfs.exe"}
     script = workflow(tmp_path) / "plain.sh"
     script.write_text("#!/bin/bash\necho hi\n")
-    with pytest.raises(ValueError, match=r"needs your project's settings software\.image, software\.cvmfsexec_exe") as err:
+    with pytest.raises(ValueError, match=r"needs your project's settings software\.image, cvmfs\.exe") as err:
         adopt.plan(script, [], crux)
-    assert "sites: {crux: {...}} in user/config.yaml" in str(err.value) and "cvmfsexec_exe: ..." in str(err.value)
+    assert "sites: {crux: {...}} in user/config.yaml" in str(err.value) and "exe: ..." in str(err.value)
     jobs, _ = adopt.plan(script, [], crux, presets=["none"], container=adopt.Container("none"))   # on the node
     assert len(jobs) == 1
     assert cli.main(["--site", "crux", "vet", "--no-status", "--offline"]) != 0
     out = capsys.readouterr().out
-    assert "MISSING software.image: the ATLAS el9 image" in out and "software.image, software.cvmfsexec_exe not set" in out
+    assert "MISSING software.image: the ATLAS el9 image" in out and "software.image, cvmfs.exe not set" in out
     # set in user/config.yaml: nothing missing, and el9 is the image
-    _user_config(home, {"sites": {"crux": {"software": {"image": "/p/el9.sif", "cvmfsexec_exe": "/p/cvmfsexec"}}}})
+    _user_config(home, {"sites": {"crux": {"software": {"image": "/p/el9.sif"}, "cvmfs": {"exe": "/p/cvmfsexec"}}}})
     crux = test_site("crux")
     assert site.missing_settings(crux) == {}
     assert presets.load(["atlas"], crux)["containers"]["el9"] == "/p/el9.sif"

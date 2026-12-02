@@ -1,0 +1,227 @@
+"""The site profile's `cvmfs:` block: how a job mounts /cvmfs with cvmfsexec, and where its cache goes.
+
+One place reads it (resolve), for the job writer (adopt.batch), `adopt show`, `vet` and the alien
+cache upkeep (cvmfs_alien). The settings that used to live under `software:` (software.cvmfsexec_exe,
+software.cvmfs_repos, ...) are moved here layer by layer when a profile is loaded (translate_layer),
+with one warning naming the file, so old user configs keep working.
+
+Cache modes (cvmfs.cache.mode), all set through lines Ferret adds to cvmfsexec's default.local:
+  node   one cache per node, in that node's work area (default)
+  task   one cache per task: each task mounts /cvmfs with its own cvmfsexec
+  alien  a shared folder kept between jobs (cvmfs.cache.alien), production's too; optionally
+         read-only (write: false: a per-node cache in front of it) or over another one (lower)
+Plan and reasons: claude/cvmfs-cache-modes-plan.md in the project docs.
+"""
+from __future__ import annotations
+
+import re
+import sys
+
+MODES = ("node", "task", "alien")
+BASES = ("job_tmp", "node_local", "lustre")       # or an absolute path
+FERRET_MOUNT = "ferret"                           # cvmfs.mount: Ferret runs cvmfsexec itself
+MOUNT_RETRIES = ("login", "clean_proxy", "clean_debug")
+# Old software.<key> -> new cvmfs.<dotted key> (translate_layer)
+OLD_NAMES = {
+    "mount_cvmfs": "mount", "cvmfsexec_exe": "exe", "cvmfsexec_name": "exe_name", "cvmfs_repos": "repos",
+    "cvmfs_server_url": "server_url", "mount_env": "mount_env", "cvmfs_mount_retries": "mount_retries",
+    "cvmfs_probe": "probe", "cvmfs_probe_urls": "probe_urls", "cvmfs_cache": "cache.lustre_root",
+    "cvmfs_cache_follow_globusiri": "cache.lustre_follow_globusiri",
+}
+# CVMFS parameters Ferret writes itself for the cache modes, or cvmfsexec writes: not in cvmfs.client
+MANAGED = re.compile(r"^CVMFS_(CACHE_\w+|ALIEN_CACHE|QUOTA_LIMIT|SHARED_CACHE|WORKSPACE|MOUNT_DIR|USYSLOG)$")
+CLIENT_KEY = re.compile(r"^CVMFS_[A-Z0-9_]+$")
+AREA = "${area}"                                  # in default.local lines: the mount's work area
+_warned: set[str] = set()
+
+
+class CvmfsSettingError(ValueError):
+    """A bad cvmfs setting (the message names the key)."""
+
+
+# ---- loading: old names, layer by layer ------------------------------------------------------------
+
+def _set_dotted(d: dict, dotted: str, value) -> None:
+    keys = dotted.split(".")
+    for k in keys[:-1]:
+        d = d.setdefault(k, {})
+    d[keys[-1]] = value
+
+
+def translate_layer(data: dict, where: str) -> dict:
+    """A profile layer with its old software.* CVMFS keys moved into cvmfs.* (warned once each)."""
+    sw = data.get("software")
+    if not isinstance(sw, dict) or not any(k in sw for k in OLD_NAMES):
+        return data
+    data = {**data, "software": dict(sw), "cvmfs": _copy(data.get("cvmfs") or {})}
+    for old, new in OLD_NAMES.items():
+        if old in data["software"]:
+            _set_dotted(data["cvmfs"], new, data["software"].pop(old))
+            if (old, where) not in _warned and not where.startswith(_package_configs()):
+                _warned.add((old, where))
+                print(f"ferret: software.{old} in {where} is now cvmfs.{new} (it still works; please rename it)",
+                      file=sys.stderr)
+    return data
+
+
+def _copy(d: dict) -> dict:
+    return {k: _copy(v) if isinstance(v, dict) else v for k, v in d.items()}
+
+
+def _package_configs() -> str:
+    from .configs import package_dir
+    return str(package_dir() / "configs")
+
+
+# ---- resolving: everything a job needs, checked -------------------------------------------------------
+
+def _get(site: dict, dotted: str, default=None):
+    """cvmfs.<dotted>, else the old software.<name> a caller set directly on a loaded profile."""
+    d = site.get("cvmfs") or {}
+    for k in dotted.split("."):
+        d = d.get(k) if isinstance(d, dict) else None
+    old = next((o for o, n in OLD_NAMES.items() if n == dotted), None)
+    legacy = (site.get("software") or {}).get(old) if old else None
+    if legacy is not None:                        # set on the loaded profile by code (tests, projects)
+        return legacy
+    return default if d is None else d
+
+
+def resolve(site: dict) -> dict:
+    """The site's CVMFS settings, defaults filled in and checked (CvmfsSettingError names the key)."""
+    from .presets import fill_site
+    cache = _get(site, "cache") or {}
+    alien = dict(cache.get("alien") or {})
+    mode = cache.get("mode") or "node"
+    if mode not in MODES:
+        raise CvmfsSettingError(f"cvmfs.cache.mode is one of {', '.join(MODES)} (got {mode!r})")
+    base = cache.get("base") or "job_tmp"
+    if base not in BASES and not str(base).startswith("/"):
+        raise CvmfsSettingError(f"cvmfs.cache.base is one of {', '.join(BASES)} or an absolute path (got {base!r})")
+    quota = cache.get("quota_mb")
+    if quota is not None and (not isinstance(quota, int) or quota <= 0):
+        raise CvmfsSettingError(f"cvmfs.cache.quota_mb is a number of MB, or null for CVMFS's default (got {quota!r})")
+    client = {str(k): v for k, v in (_get(site, "client") or {}).items()}
+    for key in client:
+        if not CLIENT_KEY.match(key):
+            raise CvmfsSettingError(f"cvmfs.client.{key}: CVMFS parameters look like CVMFS_...")
+        if MANAGED.match(key):
+            raise CvmfsSettingError(f"cvmfs.client.{key} is set by Ferret for the cache mode or by cvmfsexec; "
+                                    "use cvmfs.cache (mode, base, quota_mb, alien) instead")
+    retries = int(_get(site, "task_mount_retries", 0) or 0)
+    if retries < 0:
+        raise CvmfsSettingError("cvmfs.task_mount_retries is 0 or more")
+    http_proxy = _get(site, "http_proxy")
+    cfg = {
+        "mount": _get(site, "mount"), "exe": _get(site, "exe"), "exe_name": _get(site, "exe_name"),
+        "repos": list(_get(site, "repos") or []), "server_url": _get(site, "server_url") or "",
+        "http_proxy": (fill_site(str(http_proxy), site) or "") if http_proxy else "",
+        "mount_env": {str(k): str(v) for k, v in (_get(site, "mount_env") or {}).items()},
+        "mount_retries": [r for r in _get(site, "mount_retries") or [] if r in MOUNT_RETRIES],
+        "probe": _get(site, "probe"), "probe_urls": list(_get(site, "probe_urls") or []),
+        "task_mount_retries": retries, "client": client,
+        "cache": {"mode": mode, "base": base, "quota_mb": quota,
+                  "job_tmp_paths": list(cache.get("job_tmp_paths") or ["${TMPDIR:-}"]),
+                  "lustre_root": _get(site, "cache.lustre_root") or "/tmp/ferret_cvmfsexec",
+                  "max_node_fraction": cache.get("max_node_fraction")},
+        "alien": _alien(alien, mode),
+    }
+    return cfg
+
+
+def _alien(alien: dict, mode: str) -> dict | None:
+    """The alien cache settings: the folder in use, the read-only one below it, write, upper quota."""
+    caches = {str(k): v for k, v in (alien.get("caches") or {}).items() if v}
+    if alien.get("dir"):
+        caches.setdefault("default", alien["dir"])
+    use = alien.get("use") or ("default" if "default" in caches else None)
+    out = {"caches": caches, "use": use, "lower": alien.get("lower"), "write": bool(alien.get("write", False)),
+           "upper_quota_mb": alien.get("upper_quota_mb"), "group_writable": alien.get("group_writable", True),
+           "if_unusable": alien.get("if_unusable") or "refuse"}
+    if mode != "alien":
+        return out
+    if not caches:
+        raise CvmfsSettingError("cvmfs.cache.mode alien needs cvmfs.cache.alien.caches (or .dir) in user/config.yaml")
+    if use not in caches:
+        raise CvmfsSettingError(f"cvmfs.cache.alien.use is {use!r}; set it to one of {', '.join(caches)}")
+    if out["lower"] is not None:
+        if out["lower"] not in caches or out["lower"] == use:
+            raise CvmfsSettingError(f"cvmfs.cache.alien.lower is {out['lower']!r}; it names another cache of "
+                                    f"{', '.join(caches)} (not the one in use, {use})")
+        if not out["write"]:
+            raise CvmfsSettingError("cvmfs.cache.alien.lower needs write: true (the cache in use is the "
+                                    "written layer above it)")
+    if out["if_unusable"] != "refuse":
+        raise CvmfsSettingError("cvmfs.cache.alien.if_unusable: only 'refuse' is supported")
+    for name, path in caches.items():
+        if not str(path).startswith("/"):
+            raise CvmfsSettingError(f"cvmfs.cache.alien.caches.{name} must be an absolute path (got {path!r})")
+    out["dir"] = caches[use]
+    out["lower_dir"] = caches[out["lower"]] if out["lower"] else None
+    return out
+
+
+# ---- what Ferret adds to cvmfsexec's default.local ------------------------------------------------------
+
+def _line(key: str, value) -> str:
+    """KEY='value' for the default.local heredoc: ${area} stays for the shell, other $, ` and \\ escaped."""
+    text = str(value).replace("\\", "\\\\").replace("`", "\\`").replace("$", "\\$").replace("\\${area}", "${area}")
+    return f"{key}='{text}'" if "${area}" not in text else f'{key}="{text}"'
+
+
+def local_lines(cfg: dict) -> list[str]:
+    """The lines appended to cvmfsexec's dist/etc/cvmfs/default.local, in order (later lines win):
+    the pinned server and proxy, the cache mode's lines, then cvmfs.client. ${area} is the mount's
+    work area (the shell fills it in)."""
+    c, a = cfg["cache"], cfg["alien"]
+    lines = [f"# ---- added by Ferret: cvmfs.cache.mode {c['mode']} (see cvmfs_config.py)"]
+    if cfg["server_url"]:
+        lines.append(_line("CVMFS_SERVER_URL", cfg["server_url"]))
+    if cfg["http_proxy"]:
+        lines.append(_line("CVMFS_HTTP_PROXY", cfg["http_proxy"]))
+    if c["mode"] in ("node", "task"):
+        lines.append(_line("CVMFS_CACHE_BASE", f"{AREA}/cache"))
+        if c["quota_mb"]:
+            lines.append(_line("CVMFS_QUOTA_LIMIT", c["quota_mb"]))
+    elif not a["write"]:                          # read the alien cache, never write it: tiered
+        lines += [_line("CVMFS_WORKSPACE", f"{AREA}/workspace"), _line("CVMFS_CACHE_PRIMARY", "ferret"),
+                  _line("CVMFS_CACHE_ferret_TYPE", "tiered"), _line("CVMFS_CACHE_ferret_UPPER", "upper"),
+                  _line("CVMFS_CACHE_ferret_LOWER", "alien"), _line("CVMFS_CACHE_ferret_LOWER_READONLY", "yes"),
+                  _line("CVMFS_CACHE_upper_TYPE", "posix"), _line("CVMFS_CACHE_upper_BASE", f"{AREA}/upper"),
+                  _line("CVMFS_CACHE_upper_SHARED", "yes")]
+        if a["upper_quota_mb"]:
+            lines.append(_line("CVMFS_CACHE_upper_QUOTA_LIMIT", a["upper_quota_mb"]))
+        lines += [_line("CVMFS_CACHE_alien_TYPE", "posix"), _line("CVMFS_CACHE_alien_ALIEN", a["dir"]),
+                  _line("CVMFS_CACHE_alien_SHARED", "no"), _line("CVMFS_CACHE_alien_QUOTA_LIMIT", "-1")]
+    elif a["lower_dir"]:                          # write the cache in use, read the lower one
+        lines += [_line("CVMFS_WORKSPACE", f"{AREA}/workspace"), _line("CVMFS_CACHE_PRIMARY", "ferret"),
+                  _line("CVMFS_CACHE_ferret_TYPE", "tiered"), _line("CVMFS_CACHE_ferret_UPPER", "use"),
+                  _line("CVMFS_CACHE_ferret_LOWER", "lower"), _line("CVMFS_CACHE_ferret_LOWER_READONLY", "yes")]
+        for name, path in (("use", a["dir"]), ("lower", a["lower_dir"])):
+            lines += [_line(f"CVMFS_CACHE_{name}_TYPE", "posix"), _line(f"CVMFS_CACHE_{name}_ALIEN", path),
+                      _line(f"CVMFS_CACHE_{name}_SHARED", "no"), _line(f"CVMFS_CACHE_{name}_QUOTA_LIMIT", "-1")]
+    else:                                         # the alien cache, written
+        lines += [_line("CVMFS_ALIEN_CACHE", a["dir"]), _line("CVMFS_QUOTA_LIMIT", "-1"),
+                  _line("CVMFS_SHARED_CACHE", "no"), _line("CVMFS_WORKSPACE", f"{AREA}/workspace"),
+                  _line("CVMFS_CACHE_BASE", f"{AREA}/workspace")]
+    lines += [_line(k, v) for k, v in cfg["client"].items()]
+    return lines
+
+
+def describe(cfg: dict, n_task_per_node: int = 1) -> list[str]:
+    """For `adopt show` and `vet`: the cache mode, where it goes, and what it may use."""
+    c, a = cfg["cache"], cfg["alien"]
+    quota = f"{c['quota_mb']} MB" if c["quota_mb"] else "CVMFS's default (4000 MB)"
+    out = [f"server {cfg['server_url'] or 'from cvmfsexec'}, proxy {cfg['http_proxy'] or 'from cvmfsexec (auto)'}"]
+    if c["mode"] == "alien":
+        how = ("read-only, a per-node cache in front of it" if not a["write"] else
+               f"written, over {a['lower']} ({a['lower_dir']}) read-only" if a["lower_dir"] else "written")
+        out.append(f"cache: alien {a['use']} = {a['dir']} ({how}); work areas in {c['base']}")
+    else:
+        each = "node" if c["mode"] == "node" else "task"
+        n = 1 if each == "node" else max(1, n_task_per_node)
+        total = f"; up to {n} x {quota} per node" if each == "task" and c["quota_mb"] else ""
+        out.append(f"cache: one per {each} in {c['base']}, quota {quota}{total}")
+    if cfg["client"]:
+        out.append("client: " + ", ".join(f"{k}={v}" for k, v in cfg["client"].items()))
+    return out

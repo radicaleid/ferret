@@ -154,8 +154,8 @@ The cvmfsexec in use is unchanged. To switch, set in user/config.yaml (keep the 
 comment to switch back), then run one short job before anything large:
   sites:
     crux:
-      software:
-        cvmfsexec_exe: $TARGET
-        cvmfsexec_name: $NAME
+      cvmfs:
+        exe: $TARGET
+        exe_name: $NAME
 Production jobs that name the old file keep using it; the old file stays where it is.
 NEXT

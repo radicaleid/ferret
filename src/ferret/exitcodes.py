@@ -26,6 +26,8 @@ class CLI(IntEnum):
 
 class JOB(IntEnum):
     """Job-script exit codes (adopt_batch.sh.j2)."""
+    NO_ALIEN_CACHE = 89       # the alien cache (cvmfs.cache.alien) is missing or not usable (job format 32)
+    CVMFS_NOT_MOUNTED = 90    # cache mode task: a task's own /cvmfs did not mount (job format 32)
     NO_CVMFS = 91             # no /cvmfs on the node (and no cvmfsexec), or a path a preset needs is missing
     NO_APPTAINER = 92         # no apptainer/singularity on the node
     NO_JOB_TMP = 93           # cannot prepare the job's private folder for cvmfsexec

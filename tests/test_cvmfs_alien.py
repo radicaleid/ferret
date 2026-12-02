@@ -166,7 +166,7 @@ def test_settings_command_line_and_the_job_bundle(tmp_path):
     one, or a bad age is refused. The bundle sends the script, sets ALIEN_* and brings the report back."""
     import copy
     site = copy.deepcopy(test_site("crux"))
-    with pytest.raises(cvmfs_alien.AlienError, match="set cvmfs.cache.alien.dir for site crux"):
+    with pytest.raises(cvmfs_alien.AlienError, match="set cvmfs.cache.alien.caches .and use. or .dir for site crux"):
         cvmfs_alien.resolve(site, "check")
     site["cvmfs"]["cache"]["alien"].update(dir="/lus/eagle/projects/p/alien", group="atlasgrp")
     site["cvmfs"]["cache"]["alien"]["upkeep"].update(max_age_days=60, walltime="45m")
@@ -216,7 +216,7 @@ def test_the_report_comes_back_and_the_cli_maps_its_verdict(tmp_path, area, caps
     # --render-only writes the bundle and submits nothing; a missing folder setting is a usage error
     monkeypatch.setattr(cvmfs_alien, "run", lambda *a, **k: pytest.fail("submitted"))
     assert cli.main(["--site", "crux", "cvmfs", "alien", "check"]) == 2
-    assert "set cvmfs.cache.alien.dir" in capsys.readouterr().err
+    assert "set cvmfs.cache.alien.caches (and use) or .dir" in capsys.readouterr().err
     assert cli.main(["--site", "crux", "cvmfs", "alien", "clean", "--dir", "/lus/eagle/projects/p/alien",
                      "--render-only"]) == 0
     out = capsys.readouterr()
