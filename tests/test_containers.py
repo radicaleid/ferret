@@ -182,10 +182,10 @@ def test_crux_mounts_cvmfs_with_the_lines_of_mount_cvmfs_sh(tmp_path):
                            env={"PBS_JOBID": "2.crux", "APPTAINER_ARGS": str(tmp_path / "args")},
                            outputs=O.resolve(["log.mount_debug=on"]))
     assert res.returncode == 0, res.stderr
-    assert f"ran in {run_dir} MOUNT_EXAMPLE=from the profile" in res.stdout
+    assert f"ran in {run_dir}/task_0/work MOUNT_EXAMPLE=from the profile" in res.stdout    # its task folder
     assert f"inside the container: working directory {run_dir}" in res.stderr
     names = tar_names(run_dir / "results.tgz")
-    assert "athena.log" in names and "cvmfsexec_logs/node0-first/atlas.cern.ch.log" in names
+    assert "task_0/work/athena.log" in names and "cvmfsexec_logs/node0-first/atlas.cern.ch.log" in names
     log = run_dir / "cvmfsexec_logs" / "node0-first" / "atlas.cern.ch.log"
     assert "using HTTP proxy server(s) http://proxy.alcf.anl.gov:3128 from http_proxy environment" in log.read_text()
     args = (tmp_path / "args").read_text()

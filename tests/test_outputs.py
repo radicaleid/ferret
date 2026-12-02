@@ -81,7 +81,7 @@ def test_what_a_job_carries_per_level(tmp_path):
     assert res.returncode == 4
     assert "[ferret task" not in res.stderr and "[ferret batch" not in res.stderr       # Ferret's lines: off
     left = sorted(p.name for p in (tmp_path / "run0").iterdir())
-    assert ".ferret" not in left and "made.txt" in left                                 # scratch.keep: never
+    assert ".ferret" not in left and (tmp_path / "run0" / "task_0" / "work" / "made.txt").exists()   # scratch.keep: never
     # ---- errors still show with ferret lines off
     tmp_path = base / "2"
     tmp_path.mkdir()

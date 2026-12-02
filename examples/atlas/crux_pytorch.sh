@@ -6,7 +6,7 @@
 #   walltime 1h              a cold /cvmfs cache makes the setup slow on Crux
 #   setupATLAS;asetup ...    inside the container, before the script; asetup needs setupATLAS first
 # What to look for: "[ferret batch] cvmfs atlas.cern.ch: <server> via <proxy>" (no WARNING),
-# task_0/script.log while it runs, then results.tgz (model.pt, metrics.json) and `ferret record RUN`.
+# task_0/script.log while it runs, then results.tgz (task_0/work/: model.pt, metrics.json) and `ferret record RUN`.
 . "$(dirname "$0")/../env.sh"
 ferret_adopt crux \
     --record --no-retry --output level=full \

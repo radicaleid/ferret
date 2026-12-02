@@ -345,7 +345,7 @@ if [ -n "$CPUS_PER_TASK" ] && [ "$PER_NODE" -gt 1 ]; then
     fi
 fi
 BASE_TMP="${TMPDIR:-/tmp}"
-# Several tasks: each task gets a folder of its own, <folder><N>/ in the working directory (outputs
+# Every task, a single one too, gets a folder of its own, <folder><N>/ in the working directory (outputs
 # `tasks:` settings, folder name and all). It holds the task's log (the script's stdout and stderr,
 # also shown in the job's output with the task's number) and, with tasks.dir=own (the default), the
 # folder the script runs in (`work_dir`), with links to the files of the working directory at the
@@ -354,7 +354,7 @@ BASE_TMP="${TMPDIR:-/tmp}"
 # each other's files. Links, not copies: read the inputs, do not write to them. results.tgz takes
 # the files the tasks write, not the links.
 START_FILES=()
-if [ "$N_TASK" -gt 1 ] && [ "$OWN_DIR" = 1 ]; then
+if [ "$OWN_DIR" = 1 ]; then
     for f in * .[!.]* ..?*; do
         [ -e "$f" ] || [ -L "$f" ] || continue                  # an unmatched pattern
         case "$f" in "$SCRATCH_NAME"|"$DIR_PREFIX"[0-9]*) continue ;; esac
@@ -363,12 +363,12 @@ if [ "$N_TASK" -gt 1 ] && [ "$OWN_DIR" = 1 ]; then
         [ "$skip" = 1 ] || START_FILES+=("$PWD/$f")
     done
 fi
-task_folders() {    # <task>: make the task's folder (and, tasks.dir=own with several tasks, its work
-    # folder with the links; a single task runs in the working directory, its log in task_0/)
+task_folders() {    # <task>: make the task's folder (and, tasks.dir=own, its work folder with the
+    # links), the same for one task as for several: the script of task 0 runs in task_0/work/
     local top="$PWD/$DIR_PREFIX$1" f
     TASK_TOP="$top" TASK_WORK=""
     mkdir -p "$top" || return 1
-    [ "$OWN_DIR" = 1 ] && [ "$N_TASK" -gt 1 ] || return 0       # the script runs here, in $PWD
+    [ "$OWN_DIR" = 1 ] || return 0                              # tasks.dir=shared: the script runs here, in $PWD
     TASK_WORK="$top${WORK_DIR:+/$WORK_DIR}"
     mkdir -p "$TASK_WORK" || return 1
     for f in "${START_FILES[@]}"; do
@@ -404,7 +404,7 @@ start_task() {      # <local number>: one task in the background
         # Every task writes to its log file, task_<N>/script.log, not to a pipe: it can be followed
         # during the job (tail -f; no ssh to the node needed), and a leftover process cannot hold the
         # job's output open (the job would not end). The job's output shows the same lines. One task
-        # in the job: it runs in the working directory, its lines without a task number.
+        # in the job: it runs in task_0/work/ too, its lines in the job's output without a task number.
         if ! task_folders "$task"; then
             echo "[ferret batch] task $task: cannot make $PWD/$DIR_PREFIX$task" >&2
             echo "$task {{ job_exit.no_job_dir }}" >> "$DONE_FILE"; exit {{ job_exit.no_job_dir }}

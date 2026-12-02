@@ -35,7 +35,8 @@ scratch_keep: {minimal: never, standard: on_failure, full: on_failure}
 #               2026-12-01: "Text file busy", lost logs). Empty: the script runs in <folder><N>/.
 # dir: own, or shared (the script runs in the working directory; it picks its own paths from
 # $FERRET_TASK; the folder then holds only the log). Per job: --output tasks.dir=shared.
-# A single task always runs in the working directory, its output as it is.
+# A single task gets task_0/ the same way (its lines in the job's output without a task number).
+# --stageout paths are relative to the working directory: a task's file is <folder><N>/<work_dir>/<file>.
 tasks:
   dir: own
   folder: task_

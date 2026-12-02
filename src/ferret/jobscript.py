@@ -108,7 +108,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #   29     software.mount_cvmfs: ferret runs the lines of the usatlas mount_cvmfs.sh (written to
 #          .ferret/mount_cvmfs.<node>.sh): the self-extracting cvmfsexec copied in as `cvmfsexec` and
 #          run directly with CVMFS_SERVER_URL, CVMFS_REPOS and mount_env; Ferret unpacks nothing
-JOB_FORMAT = 29
+#   30     a single task runs in task_0/work/ (tasks.dir=own) like each of several, not in the run
+#          directory
+JOB_FORMAT = 30
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.

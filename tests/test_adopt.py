@@ -145,7 +145,9 @@ def test_files_the_job_writes_come_back_in_results_tgz(tmp_path):
     assert res.returncode == 5, res.stderr
     run_dir = tmp_path / "run0"
     names = tar_names(run_dir / "results.tgz")
-    assert names == ["out/run.log", "results_manifest.txt", "summary.txt", "task_0/script.log"], names
+    # a single task runs in task_0/work/, as each of several does (job format 30)
+    assert names == ["results_manifest.txt", "task_0/script.log", "task_0/work/out/run.log",
+                     "task_0/work/summary.txt"], names
     manifest = tar_text(run_dir / "results.tgz", "results_manifest.txt")       # in the archive only
     assert not (run_dir / "results_manifest.txt").exists()
     assert "big.bin  [over 1 MB, left on the facility]" in manifest
@@ -272,7 +274,8 @@ def test_run_directory_after_a_good_job_holds_only_the_job_and_two_archives(tmp_
     assert res.returncode == 0, res.stderr
     left = sorted(p.name for p in (tmp_path / "run0").iterdir())
     inputs = sorted(jobs[0].job["inputs"])
-    assert left == sorted([*inputs, ".globusiri_job.sh", "result.txt", "results.tgz", "jobrecord.tgz", "task_0"]), left
+    assert left == sorted([*inputs, ".globusiri_job.sh", "results.tgz", "jobrecord.tgz", "task_0"]), left
+    assert (tmp_path / "run0" / "task_0" / "work" / "result.txt").read_text() == "out\n"     # the task's own folder
 
 
 def test_scratch_keep(tmp_path):
