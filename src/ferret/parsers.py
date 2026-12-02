@@ -574,6 +574,50 @@ def _text(entry: Path, limit: int | None = None) -> str | None:
     return (t[:limit] if limit else t) or None
 
 
+def _number(v: str | None):
+    """An int or float from text, else the text (None stays None)."""
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        try:
+            return float(v)
+        except ValueError:
+            return v
+
+
+def key_value_lines(text: str | None) -> list[dict]:
+    """Lines of `key=value key=value ...` (local_storage.txt, cvmfs_download.txt) -> one dict per line,
+    numbers as numbers."""
+    rows = []
+    for line in (text or "").splitlines():
+        row = dict(w.split("=", 1) for w in line.split() if "=" in w)
+        if row:
+            rows.append({k: _number(v) for k, v in row.items()})
+    return rows
+
+
+def parse_apptainer(text: str | None) -> dict | None:
+    """discovery/apptainer.txt -> {exe, version, conf_file, conf: {setting: value}, start_image_s: [..]}."""
+    if not (text or "").strip():
+        return None
+    out: dict = {"exe": None, "version": None, "conf_file": None, "conf": {}, "start_image_s": []}
+    for line in text.splitlines():
+        if line.startswith("  ") and "=" in line:                    # a setting of apptainer.conf
+            k, v = line.strip().split("=", 1)
+            out["conf"][k.strip()] = v.strip()
+        elif line.startswith("apptainer: "):
+            out["exe"] = line.split(": ", 1)[1]
+        elif line.startswith("version: "):
+            out["version"] = line.split(": ", 1)[1]
+        elif line.startswith("conf: "):
+            out["conf_file"] = line.split(": ", 1)[1]
+        elif m := re.match(r"start_image_\d+: ([\d.]+) s \(exit (\d+)\)", line):
+            out["start_image_s"].append({"seconds": float(m.group(1)), "exit": int(m.group(2))})
+    return out
+
+
 def _node(node: Path) -> dict:
     mem = re.search(r"MemTotal:\s+(\d+)", read_entry(node / "meminfo.txt") or "")
     osr = re.search(r'PRETTY_NAME="?([^"\n]+)', read_entry(node / "os-release.txt") or "")
@@ -590,6 +634,7 @@ def _node(node: Path) -> dict:
         "numactl": _text(node / "numactl.txt", 2000),
         "rundir_lustre_stripe": {"count": int(stripe.group(1)), "size": int(stripe.group(2))} if stripe else None,
         "apptainer": (read_entry(node / "apptainer.txt") or "").strip().splitlines()[-1:] or None,
+        "local_storage": key_value_lines(read_entry(node / "local_storage.txt")) or None,
         "cgroup": parse_cgroup(read_entry(node / "cgroup.txt")),
     }
 

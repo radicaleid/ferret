@@ -15,7 +15,9 @@
 #                          $FERRET_RECORD_SUBDIRS, quotas, at start and end
 #   env_full.txt           the whole environment at start, secrets masked
 #   discovery/             discovery jobs only: queues, server, nodes, user's jobs, allocation, quotas,
-#                          Lustre usage, CPU frequency settings, modules, environment
+#                          Lustre usage, CPU frequency settings, modules, environment; the apptainer the
+#                          jobs use (version, apptainer.conf, start time) and the path a CVMFS download
+#                          takes (through the proxy, without it, inside the image)
 # Every helper is best effort: a missing tool is noted, never fatal.
 FERRET_INFO_DIR="${FERRET_SCRATCH:-${FERRET_RUN_DIR:?FERRET_RUN_DIR not set}/.ferret}/jobinfo"
 mkdir -p "$FERRET_INFO_DIR/timeline" 2>/dev/null
@@ -116,7 +118,22 @@ collect_node() {   # collect_node: first task of each node at start, host side (
     df -P "$FERRET_RUN_DIR" 2>&1 | sect "$f" df_rundir.txt
     { command -v lfs >/dev/null && lfs getstripe -d "$FERRET_RUN_DIR"; } 2>&1 | sect "$f" lfs_getstripe.txt
     apptainer_on_path 2>&1 | sect "$f" apptainer.txt
+    local_storage 2>&1 | sect "$f" local_storage.txt
     cgroup_memory 2>&1 | sect "$f" cgroup.txt
+}
+
+# The node's own storage, for a cache or scratch on the node: one line per place, "path=<p>
+# type=<fs> size_kb= used_kb= avail_kb= mount=<m>" (tmpfs: held in memory; xfs, ext4: a local disk;
+# lustre, nfs: shared). A place that does not exist yet is measured at its nearest parent.
+LOCAL_STORAGE_PLACES='/tmp /var/tmp /dev/shm'
+local_storage() {
+    local p d
+    for p in $LOCAL_STORAGE_PLACES "${TMPDIR:-}"{% if (site.get('software') or {}).get('tmpdir') %} "{{ site.software.tmpdir }}"{% endif %}; do
+        [ -n "$p" ] || continue
+        d=$p
+        while [ ! -e "$d" ] && [ "$d" != / ]; do d=$(dirname "$d"); done
+        df -PT "$d" 2>/dev/null | awk -v p="$p" 'NR == 2 {printf "path=%s type=%s size_kb=%s used_kb=%s avail_kb=%s mount=%s\n", p, $2, $3, $4, $5, $7}'
+    done
 }
 
 # Memory cgroups the job runs in, for the planned memory sampler (job format 21; a probe first):
@@ -187,6 +204,82 @@ collect_storage() {   # collect_storage <start|end>: inode/byte usage of this jo
     lustre_quotas "{{ project_root }}" 2>&1 | sect storage "quota_$tag.txt"
 }
 
+# ---- discovery: the container and the network, as the jobs use them -------------------------------
+find_job_apptainer() {   # the apptainer an adopted job finds (PATH, software.apptainer_paths, host_module_sets)
+    command -v apptainer 2>/dev/null && return 0
+{% for path in (site.get('software') or {}).get('apptainer_paths') or [] %}
+    [ -x "{{ path }}/apptainer" ] && { echo "{{ path }}/apptainer"; return 0; }
+{% endfor %}
+{% for set in (site.get('software') or {}).get('host_module_sets') or [] %}
+    ( command -v module >/dev/null 2>&1 || . /etc/profile >/dev/null 2>&1
+      {% for m in set %}module {{ m }} >/dev/null 2>&1; {% endfor %}command -v apptainer ) 2>/dev/null && return 0
+{% endfor %}
+    command -v singularity 2>/dev/null
+}
+
+# apptainer.txt: which apptainer, its version, every setting of its apptainer.conf (they can limit a
+# container: networking, session size, mounts, binds) and how long starting the image takes
+# (twice: the second start reads the image from the page cache).
+apptainer_config() {
+    local exe conf t0 t1 i
+    exe=$(find_job_apptainer | tail -n 1) || true
+    [ -n "$exe" ] || { echo "apptainer: none found (PATH, software.apptainer_paths, host_module_sets)"; return 0; }
+    echo "apptainer: $exe"
+    echo "version: $(_t "$exe" --version 2>&1)"
+    conf="$(_t "$exe" buildcfg 2>/dev/null | sed -n 's/^SYSCONFDIR=//p')"
+    for conf in "$conf/apptainer/apptainer.conf" "$conf/singularity/singularity.conf"; do
+        [ -f "$conf" ] && break
+    done
+    if [ -f "$conf" ]; then
+        echo "conf: $conf"
+        grep -vE '^[[:space:]]*(#|$)' "$conf" | sed 's/^/  /'
+    else
+        echo "conf: not found (apptainer buildcfg: SYSCONFDIR)"
+    fi
+{% if (site.get('software') or {}).get('image') %}
+    for i in 1 2; do
+        t0=$(date +%s.%N)
+        timeout "${FERRET_PROBE_TIMEOUT:-600}" "$exe" exec "{{ site.software.image }}" true >/dev/null 2>&1; local rc=$?
+        t1=$(date +%s.%N)
+        echo "start_image_$i: $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.2f", b - a}') s (exit $rc) {{ site.software.image }}"
+    done
+{% endif %}
+}
+
+# cvmfs_download.txt: the path a CVMFS download takes from a compute node, one line per try,
+# "where=<host|image> via=<proxy|direct> what=<manifest|catalog> code= bytes= seconds= speed_Bps= url=":
+# the repository manifest (.cvmfspublished, small) and its root file catalog (larger) from each of
+# software.cvmfs_probe_urls, through network.proxy and without it, on the host and inside the image.
+CVMFS_DOWNLOAD_PROBE='
+probe() {   # probe <via> <what> <url> <curl options...>
+    local via=$1 what=$2 url=$3 out; shift 3
+    out=$(curl -s -o /dev/null --connect-timeout 10 --max-time 60 -w "%{http_code} %{size_download} %{time_total} %{speed_download}" "$@" "$url" 2>/dev/null)
+    set -- ${out:-000 0 0 0}
+    echo "where=$WHERE via=$via what=$what code=$1 bytes=$2 seconds=$3 speed_Bps=${4%.*} url=$url"
+}
+for manifest in $URLS; do
+    for via in proxy direct; do
+        if [ "$via" = proxy ]; then [ -n "$PROXY" ] || continue; opt=(-x "$PROXY"); else opt=(--noproxy "*"); fi
+        probe "$via" manifest "$manifest" "${opt[@]}"
+        hash=$(curl -s --connect-timeout 10 --max-time 30 "${opt[@]}" "$manifest" 2>/dev/null | tr -d "\r" | sed -n "s/^C\([0-9a-f]*\).*/\1/p" | head -n 1)
+        [ -n "$hash" ] && probe "$via" catalog "${manifest%/.cvmfspublished}/data/${hash:0:2}/${hash:2}C" "${opt[@]}"
+    done
+done
+'
+cvmfs_download_path() {
+    local urls="{{ ((site.get('software') or {}).get('cvmfs_probe_urls') or []) | join(' ') }}"
+    local proxy="{{ (site.get('network') or {}).get('proxy') or '' }}" exe
+    [ -n "$urls" ] || { echo "no software.cvmfs_probe_urls for this site"; return 0; }
+    command -v curl >/dev/null 2>&1 || { echo "no curl on $(hostname -s)"; return 0; }
+    # its own time limit (FERRET_PROBE_TIMEOUT, default 600 s): direct tries wait for their connect timeout
+    WHERE=host URLS="$urls" PROXY="$proxy" timeout "${FERRET_PROBE_TIMEOUT:-600}" bash -c "$CVMFS_DOWNLOAD_PROBE"
+{% if (site.get('software') or {}).get('image') %}
+    exe=$(find_job_apptainer | tail -n 1) || true
+    [ -n "$exe" ] && timeout "${FERRET_PROBE_TIMEOUT:-600}" "$exe" exec "{{ site.software.image }}" \
+        env WHERE=image URLS="$urls" PROXY="$proxy" bash -c "$CVMFS_DOWNLOAD_PROBE"
+{% endif %}
+}
+
 collect_discovery() {   # collect_discovery: site facts for planning (discovery jobs, host side)
     local d="$FERRET_INFO_DIR/discovery" q acct="{{ site.batch.get('account') or '' }}" me="${USER:-$(id -un)}"
     mkdir -p "$d"
@@ -223,6 +316,9 @@ collect_discovery() {   # collect_discovery: site facts for planning (discovery 
     } > "$d/cpu_settings.txt"
     { type module >/dev/null 2>&1 && _t bash -c 'module -t avail 2>&1' | head -400; } > "$d/modules_avail.txt" 2>&1
     ulimit -a > "$d/ulimit.txt" 2>&1
+    local_storage > "$d/local_storage.txt" 2>&1
+    apptainer_config > "$d/apptainer.txt" 2>&1
+    cvmfs_download_path > "$d/cvmfs_download.txt" 2>&1
     env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSW|KEY|COOKIE|CRED|AUTH)[^=]*)=.*/\1=***masked***/I' > "$d/env.txt"
     [ -s "$d/queues.err" ] || rm -f "$d/queues.err"
 }

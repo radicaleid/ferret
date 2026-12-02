@@ -97,7 +97,7 @@ def build(info_root: Path, run_dir: Path | None = None) -> dict:
               "cores": (n.get("sockets") or 0) * (n.get("cores_per_socket") or 0) or None,
               "threads": n.get("cpus"), "numa_domains": n.get("numa_nodes"), "memory_gb": n.get("mem_total_gb"),
               "os": n.get("os"), "kernel": n.get("kernel"), "load_at_start": n.get("loadavg_start"),
-              "cgroup": _cgroup_summary(n.get("cgroup"))}
+              "local_storage": n.get("local_storage"), "cgroup": _cgroup_summary(n.get("cgroup"))}
              for h, n in hw["nodes"].items()]
     end_usage = ((storage.get("end") or {}).get("usage") or {}).get("run_dir") or {}
     inodes = storage.get("inodes") or {}

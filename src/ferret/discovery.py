@@ -24,7 +24,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from .parsers import hardware_block, parse_quota, parse_size_kb, storage_block
+from .parsers import hardware_block, key_value_lines, parse_apptainer, parse_quota, parse_size_kb, storage_block
 from .timeutil import pbs_seconds, slurm_seconds
 
 
@@ -213,6 +213,11 @@ def parse(root: Path, site: dict | None = None) -> dict:
         "ulimit_raw": _read(d / "ulimit.txt").strip()[:2000],
         "modules_avail_count": len([l for l in _read(d / "modules_avail.txt").splitlines() if l and not l.endswith(":")]),
         "storage": storage_block(info),
+        # for tuning the container and the CVMFS cache: the node's own storage, the apptainer the
+        # jobs use (apptainer.conf, image start time), how a CVMFS download goes (proxy, direct, image)
+        "local_storage": key_value_lines(_read(d / "local_storage.txt")),
+        "apptainer": parse_apptainer(_read(d / "apptainer.txt")),
+        "cvmfs_download": key_value_lines(_read(d / "cvmfs_download.txt")),
     }
     facts["site_overrides"] = overrides(facts)
     return facts
@@ -266,6 +271,32 @@ def from_tgz(path: str | Path, site: dict | None = None) -> dict:
         return parse(root, site)
 
 
+def _tuning_markdown(f: dict) -> list[str]:
+    """The node's own storage, the jobs' apptainer and the CVMFS download path, for tuning the cache."""
+    lines = []
+    if f.get("local_storage"):
+        lines += ["", "## The node's own storage (for a cache or scratch on the node)", "",
+                  "| place | type | size GB | free GB | mount |", "|---|---|---|---|---|"]
+        for p in f["local_storage"]:
+            gb = (lambda kb: round(kb / 1024 ** 2, 1) if isinstance(kb, int) else kb)
+            lines.append(f"| {p.get('path')} | {p.get('type')} | {gb(p.get('size_kb'))} | {gb(p.get('avail_kb'))} | {p.get('mount')} |")
+    a = f.get("apptainer")
+    if a:
+        starts = ", ".join(f"{s['seconds']} s" for s in a.get("start_image_s") or []) or "not measured"
+        lines += ["", "## Apptainer as the jobs use it", "",
+                  f"- {a.get('exe')}: {a.get('version')}; image start: {starts}",
+                  f"- {a.get('conf_file')}: " + ("; ".join(f"{k} = {v}" for k, v in (a.get("conf") or {}).items()) or "no settings")]
+    if f.get("cvmfs_download"):
+        lines += ["", "## CVMFS download path (from the compute node)", "",
+                  "| where | via | what | HTTP | bytes | seconds | MB/s |", "|---|---|---|---|---|---|---|"]
+        for t in f["cvmfs_download"]:
+            speed = t.get("speed_Bps")
+            mbs = round(speed / 1e6, 2) if isinstance(speed, (int, float)) else speed
+            lines.append(f"| {t.get('where')} | {t.get('via')} | {t.get('what')} | {t.get('code')} | "
+                         f"{t.get('bytes')} | {t.get('seconds')} | {mbs} |")
+    return lines
+
+
 def to_markdown(f: dict) -> str:
     lines = [f"# Site discovery ({f.get('collected_on')})", "", "## Queues", "",
              "| queue | enabled | max walltime min | nodes min-max | running/user | queued/user | jobs |",
@@ -291,6 +322,7 @@ def to_markdown(f: dict) -> str:
         lines.append(f"- this job: {ino.get('total')} inodes (run dir {ino.get('run_dir')}, cvmfsexec cache {ino.get('cvmfs_cache')})")
     if f.get("allocation_raw"):
         lines += ["", "## Allocation", "", "```", f["allocation_raw"][:1500], "```"]
+    lines += _tuning_markdown(f)
     lines += ["", "## Site overrides (merged into the site profile)", "", "```json",
               json.dumps(f.get("site_overrides"), indent=1), "```"]
     return "\n".join(lines) + "\n"

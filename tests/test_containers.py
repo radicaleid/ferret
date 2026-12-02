@@ -2,10 +2,12 @@
 cvmfsexec (Crux): the mount and its retries and logs, the proxy and Frontier, the server/proxy check,
 --setup lines inside, the run directory."""
 import copy
+import os
 import re
 import subprocess
 from pathlib import Path
 
+import pytest
 from helpers import (
     IMAGE,
     crux_site,
@@ -321,26 +323,41 @@ def test_mount_retries_stop_at_the_listed_ones_and_never_retry_the_script(tmp_pa
     assert res.returncode == 3 and attempts == 1 and "did not start the script" not in res.stderr
 
 
-def test_the_cvmfs_check_names_each_repositorys_server_and_proxy(tmp_path):
-    """The inside check, run against a stand-in /cvmfs: the server and proxy of each repository (the
-    attributes cvmfs keeps), with a warning for no proxy (DIRECT)."""
+def test_the_cvmfs_check_names_each_repositorys_server_and_proxy_and_what_it_cost(tmp_path):
+    """The inside check, run against a stand-in /cvmfs carrying the attributes cvmfs keeps: after the
+    mount, the server and proxy of each repository (a warning for no proxy, DIRECT); after the mount
+    and at the task's end, what each repository cost (downloads, kB, speed, hit rate, errors) and the
+    size of cvmfsexec's cache (Crux, 2026-12-02: the job start was slow reading CVMFS)."""
     text = batch.render(copy.deepcopy(CRUX), outputs=None)
     (tmp_path / "check.sh").write_text(re.search(r"<<'CHECK'\n(.*?)\nCHECK\n", text, re.S).group(1))
     root = tmp_path / "cvmfs"
-    attrs = {("atlas.cern.ch", "host"): "http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch",
-             ("atlas.cern.ch", "proxy"): "http://140.221.69.93:3128",
-             ("sft.cern.ch", "host"): "http://s1bnl-cvmfs.openhtc.io/cvmfs/sft.cern.ch",
-             ("sft.cern.ch", "proxy"): "DIRECT"}
-    shim = tmp_path / "bin"
-    shim.mkdir()
-    lines = ""
-    for (repo, name), value in attrs.items():
-        (root / repo).mkdir(parents=True, exist_ok=True)
-        lines += f'[ "${{@: -2:1}}" = "{root / repo}" ] && [ "${{@: -1}}" = {name} ] && {{ echo "{value}"; exit 0; }}\n'
-    # a python3 stand-in: the attributes from a table (user.* attributes need a real cvmfs)
-    (shim / "python3").write_text("#!/bin/bash\n" + lines + "exit 1\n")
-    (shim / "python3").chmod(0o755)
-    out = subprocess.run(["bash", str(tmp_path / "check.sh"), str(root)], capture_output=True, text=True,
-                         env={"PATH": f"{shim}:/usr/bin:/bin"}).stderr
+    repos = {"atlas.cern.ch": {"host": "http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch",
+                               "proxy": "http://140.221.69.93:3128", "ndownload": "5210", "rx": "812345",
+                               "speed": "2048", "hitrate": "12.5", "nioerr": "0", "timeout": "1", "nclg": "42",
+                               "usedfd": "17"},
+             "sft.cern.ch": {"host": "http://s1bnl-cvmfs.openhtc.io/cvmfs/sft.cern.ch", "proxy": "DIRECT"}}
+    try:
+        for repo, attrs in repos.items():
+            (root / repo).mkdir(parents=True)
+            for name, value in attrs.items():
+                os.setxattr(root / repo, f"user.{name}", value.encode())
+    except OSError as err:
+        pytest.skip(f"no user.* attributes on this file system: {err}")
+    work = tmp_path / "jobtmp"                                   # cvmfsexec's work area, with a cache
+    (work / ".cvmfsexec" / "dist" / "var" / "lib" / "cvmfs").mkdir(parents=True)
+    (work / ".cvmfsexec" / "dist" / "var" / "lib" / "cvmfs" / "chunk").write_bytes(b"x" * 300_000)
+
+    def check(phase):
+        return subprocess.run(["bash", str(tmp_path / "check.sh"), phase, str(root)], capture_output=True, text=True,
+                              env={"PATH": os.environ["PATH"], "FERRET_CVMFS_WORK": str(work)}).stderr
+    out = check("mount")
     assert "cvmfs atlas.cern.ch: http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch via http://140.221.69.93:3128\n" in out
     assert "cvmfs sft.cern.ch: http://s1bnl-cvmfs.openhtc.io/cvmfs/sft.cern.ch via DIRECT  WARNING: no proxy (DIRECT)\n" in out
+    assert ("cvmfs atlas.cern.ch at mount: downloads=5210 rx_kb=812345 speed_kbs=2048 hitrate=12.5% io_errors=0 "
+            "timeouts=1 catalogs=42 open_files=17") in out
+    assert re.search(r"cvmfs cache at mount: \d+ kB in .*/jobtmp/.cvmfsexec/dist/var/lib/cvmfs \(\w+, \d+ kB free\)", out), out
+    out = check("end")                                            # no server lines again, only the cost
+    assert " via " not in out and "cvmfs atlas.cern.ch at end: downloads=5210 " in out and "cvmfs cache at end: " in out
+    # the job runs it after the mount and again when the script ends, keeping the script's exit code
+    assert "printf 'bash %q mount\\n' \"$CVMFS_CHECK\"" in text and "printf 'bash %q end\\n' \"$CVMFS_CHECK\"" in text
+    assert "export FERRET_CVMFS_WORK=$jobtmp" in text

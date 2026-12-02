@@ -1,13 +1,22 @@
 """Discovering a site: the native discovery job (PBS, Slurm parsing), overrides merged into
 the profile, `site discover` keeping the GlobusIRI overlay."""
 import copy
+import http.server
 import json
 import os
 import subprocess
+import urllib.parse
 
 import pytest
 import yaml
-from helpers import FAKE_PBS, FAKE_SLURM, run_command, test_site
+from helpers import (
+    FAKE_PBS,
+    FAKE_SLURM,
+    RUN_AFTER_IMAGE,
+    crux_site,
+    run_command,
+    test_site,
+)
 
 from ferret import discovery
 from ferret.site import load_site
@@ -107,3 +116,91 @@ def test_slurm_discovery_parsing(tmp_path):
     assert f["nodes"]["total"] == 3 and f["nodes"]["ncpus"] == [256] and f["nodes"]["by_state"]["down"] == 1
     o = f["site_overrides"]
     assert o["queues"]["debug"]["max_running_user"] == 2 and o["storage"]["inode_quota"] == 10000000
+
+
+class _CvmfsServer(http.server.BaseHTTPRequestHandler):
+    """A CVMFS server and an HTTP proxy in one: answers /cvmfs/<repo>/.cvmfspublished and the root
+    catalog it names, whether asked directly or through it as a proxy (absolute URL); counts each."""
+    CATALOG = "ab12cd34ef"
+    seen: list = []
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path                  # absolute (proxy) or plain path
+        self.seen.append(("proxy" if self.path.startswith("http") else "direct", path))
+        if path.endswith("/.cvmfspublished"):
+            body = f"C{self.CATALOG}\nRd41d8cd98f00b204e9800998ecf8427e\nSatlas.cern.ch\n".encode()
+        elif path.endswith(f"/data/{self.CATALOG[:2]}/{self.CATALOG[2:]}C"):
+            body = b"x" * 200_000
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_discovery_measures_local_storage_apptainer_and_the_cvmfs_download_path(tmp_path):
+    """For tuning the CVMFS cache and the container (Crux, 2026-12-02: job start slow reading CVMFS):
+    discovery records each node's own storage (type, size), the apptainer the jobs use (version,
+    apptainer.conf, image start time) and how a CVMFS download goes through the proxy, without it,
+    on the host and inside the image; discovery.json and the record's nodes summarize them."""
+    import threading
+
+    from ferret import record as R
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _CvmfsServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        etc = tmp_path / "etc" / "apptainer"
+        etc.mkdir(parents=True)
+        (etc / "apptainer.conf").write_text("# comment\nallow net networks = bridge\n\nsessiondir max size = 64\n")
+        stand_in = ('case "$1" in --version) echo "apptainer version 1.4.0";; '
+                    f'buildcfg) echo "SYSCONFDIR={tmp_path}/etc";; *) {RUN_AFTER_IMAGE.replace(chr(10), "; ")} ;; esac\n')
+        site = crux_site(tmp_path, stand_in, tmpdir=str(tmp_path / "node_tmp"),
+                         cvmfs_probe_urls=[f"{base}/cvmfs/atlas.cern.ch/.cvmfspublished"])
+        site["network"]["proxy"] = base
+        info = tmp_path / "run" / ".ferret" / "jobinfo"
+        (tmp_path / "run").mkdir()
+        (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-crux"))
+        res = subprocess.run(["bash", "-c", f'. ./{R.SCRIPT} && collect_node && collect_discovery'],
+                             cwd=tmp_path / "run", capture_output=True, text=True, timeout=120,
+                             env={"PATH": f"{tmp_path / 'fakebin'}:/usr/bin:/bin", "FERRET_RUN_DIR": str(tmp_path / "run"),
+                                  "HOME": str(tmp_path), "USER": "auser", "FERRET_DISCOVERY_TIMEOUT": "60"})
+    finally:
+        server.shutdown()
+    assert res.returncode == 0, res.stderr
+    d = info / "discovery"
+    # the node's own storage: one line per place, the tmpdir measured at its nearest existing parent
+    storage = (d / "local_storage.txt").read_text()
+    assert "path=/tmp type=" in storage and "path=/dev/shm type=" in storage
+    assert f"path={tmp_path / 'node_tmp'} type=" in storage and "avail_kb=" in storage
+    # the apptainer the jobs use, its settings, and the image starting twice
+    apptainer = (d / "apptainer.txt").read_text()
+    assert f"apptainer: {tmp_path / 'fakebin'}/apptainer" in apptainer and "version: apptainer version 1.4.0" in apptainer
+    assert "  allow net networks = bridge\n  sessiondir max size = 64\n" in apptainer and "# comment" not in apptainer
+    assert "start_image_1: " in apptainer and "start_image_2: " in apptainer and "(exit 0)" in apptainer
+    # the download path: manifest and catalog, through the proxy and directly, on the host and in the image
+    lines = (d / "cvmfs_download.txt").read_text().splitlines()
+    tries = {(w, v, what): ln for ln in lines for w, v, what in
+             [tuple(ln.split()[i].split("=")[1] for i in range(3))]}
+    assert set(tries) == {(w, v, what) for w in ("host", "image") for v in ("proxy", "direct")
+                          for what in ("manifest", "catalog")}, lines
+    assert all(" code=200 " in ln for ln in lines), lines
+    assert " bytes=200000 " in tries[("image", "proxy", "catalog")]
+    assert ("proxy", "/cvmfs/atlas.cern.ch/data/ab/12cd34efC") in _CvmfsServer.seen   # it went through the proxy
+    # summarized: discovery.json and the record's nodes
+    facts = discovery.parse(tmp_path / "run" / ".ferret", site)
+    assert facts["apptainer"]["version"] == "apptainer version 1.4.0"
+    assert facts["apptainer"]["conf"]["allow net networks"] == "bridge"
+    assert [s["exit"] for s in facts["apptainer"]["start_image_s"]] == [0, 0]
+    assert facts["cvmfs_download"][0]["where"] == "host" and facts["cvmfs_download"][0]["code"] == 200
+    assert any(p["path"] == "/tmp" and p["type"] for p in facts["local_storage"])
+    md = discovery.to_markdown(facts)
+    assert "## CVMFS download path" in md and "| image | proxy | catalog | 200 | 200000 |" in md
+    assert "## The node's own storage" in md and "allow net networks = bridge" in md
+    node = facts["hardware"]["local_storage"]
+    assert any(p["path"] == "/dev/shm" and p["avail_kb"] is not None for p in node)

@@ -557,6 +557,7 @@ cat > "$MOUNT_SCRIPT" <<'MOUNT'
 jobtmp=$1
 shift
 cmd=("$@")
+export FERRET_CVMFS_WORK=$jobtmp       # for Ferret's cvmfs_check.sh: cvmfsexec's cache is under it
 {% for k, v in mount_env.items() %}
 export {{ k }}={{ v | tojson }}
 {% endfor %}
@@ -568,21 +569,45 @@ $jobtmp/cvmfsexec $CVMFS_REPOS -- "${cmd[@]}"
 MOUNT
 {% endif %}
 
-# Inside the container, after the mount: which server and which proxy each repository uses (the
-# extended attributes "host" and "proxy" cvmfs keeps on its mount point), with a warning when the
-# proxy is DIRECT (no proxy: Crux nodes cannot reach the servers; job 382168).
+# Inside the container, rank 0 (the nodes mount alike), `bash cvmfs_check.sh <phase> [<root>]`:
+#   after the mount (phase mount): which server and which proxy each repository uses (the extended
+#     attributes "host" and "proxy" cvmfs keeps on its mount point), with a warning when the proxy is
+#     DIRECT (no proxy: Crux nodes cannot reach the servers; job 382168);
+#   after the mount and when the task ends (phase end): what each repository cost so far, from the
+#     same attributes (downloads, kB received, kB/s, cache hit rate, I/O errors, timeouts, catalogs
+#     loaded, open files), and the size of cvmfsexec's cache. The difference between the two lines is
+#     what the task read over the network: a slow start with many downloads and a low hit rate is the
+#     cold cache, few downloads at a low speed the network (Crux, 2026-12-02: slow job start).
 CVMFS_CHECK="$SCRATCH/cvmfs_check.sh"
 cat > "$CVMFS_CHECK" <<'CHECK'
-# written by Ferret's batch script: the server and proxy of each CVMFS repository
-attr() { python3 -c 'import os, sys; print(os.getxattr(sys.argv[1], "user." + sys.argv[2]).decode())' "$1" "$2" 2>/dev/null; }
-for r in "${1:-/cvmfs}"/*.*/; do
-    r=${r%/}
-    h=$(attr "$r" host) || continue
-    p=$(attr "$r" proxy) || p="?"
-    warn=""
-    case "$p" in DIRECT|"") warn="  WARNING: no proxy (DIRECT)" ;; esac
-    echo "[ferret batch] cvmfs ${r##*/}: $h via ${p:-DIRECT}$warn" >&2
-done
+# written by Ferret's batch script: each CVMFS repository's server and proxy, and what it cost so far
+phase=${1:-mount}
+python3 - "$phase" "${2:-/cvmfs}" <<'PY' >&2
+import glob, os, sys
+phase, root = sys.argv[1:3]
+def attr(path, name):
+    try:
+        return os.getxattr(path, "user." + name).decode().strip()
+    except OSError:
+        return None
+for repo in sorted(glob.glob(os.path.join(root, "*.*"))):
+    host, name = attr(repo, "host"), os.path.basename(repo)
+    if host is None:
+        continue
+    if phase == "mount":
+        proxy = attr(repo, "proxy") or "DIRECT"
+        warn = "  WARNING: no proxy (DIRECT)" if proxy == "DIRECT" else ""
+        print(f"[ferret batch] cvmfs {name}: {host} via {proxy}{warn}")
+    c = {k: attr(repo, k) for k in ("ndownload", "rx", "speed", "hitrate", "nioerr", "timeout", "nclg", "usedfd")}
+    print(f"[ferret batch] cvmfs {name} at {phase}: downloads={c['ndownload']} rx_kb={c['rx']} "
+          f"speed_kbs={c['speed']} hitrate={c['hitrate']}% io_errors={c['nioerr']} timeouts={c['timeout']} "
+          f"catalogs={c['nclg']} open_files={c['usedfd']}")
+PY
+# cvmfsexec keeps its cache under its work area (FERRET_CVMFS_WORK, set by the mount lines)
+cache=${FERRET_CVMFS_WORK:+$FERRET_CVMFS_WORK/.cvmfsexec/dist/var/lib/cvmfs}
+if [ -n "$cache" ] && [ -d "$cache" ]; then
+    echo "[ferret batch] cvmfs cache at $phase: $(du -sk "$cache" 2>/dev/null | cut -f1) kB in $cache ($(df -PTk "$cache" 2>/dev/null | awk 'NR == 2 {print $2 ", " $5 " kB free"}'))" >&2
+fi
 CHECK
 
 container_payload() {   # <file>: the script for inside the container: go to JOB_PWD, say so, run
@@ -593,9 +618,18 @@ container_payload() {   # <file>: the script for inside the container: go to JOB
         echo 'echo "[ferret batch] inside the container: working directory $(pwd)" >&2'
         echo "$INSIDE_LINES"
 {% if cvmfsexec_exe %}
-        [ "$RANK" = 0 ] && printf 'bash %q\n' "$CVMFS_CHECK"   # one node says it: they mount alike
-{% endif %}
+        if [ "$RANK" = 0 ]; then                  # one node says it: they mount alike
+            printf 'bash %q mount\n' "$CVMFS_CHECK"
+            printf '%q ' "${RUN[@]}"; echo
+            echo 'rc=$?'
+            printf 'bash %q end\n' "$CVMFS_CHECK"    # what the task read from CVMFS
+            echo 'exit $rc'
+        else
+            printf '%q ' "${RUN[@]}"; echo
+        fi
+{% else %}
         printf '%q ' "${RUN[@]}"; echo
+{% endif %}
     } > "$1" && chmod +x "$1"
 }
 
@@ -758,10 +792,14 @@ run_with_alrb() {
         echo 'echo "[ferret batch] inside the container: working directory $(pwd)" >&2'
         echo "$INSIDE_LINES"
 {% if cvmfsexec_exe %}
-        [ "$RANK" = 0 ] && printf 'bash %q\n' "$CVMFS_CHECK"   # one node says it: they mount alike
+        [ "$RANK" = 0 ] && printf 'bash %q mount\n' "$CVMFS_CHECK"   # one node says it: they mount alike
 {% endif %}
         printf '%q ' "${RUN[@]}"; echo
-        printf 'rc=$?; echo $rc > %q; exit $rc\n' "$rcfile"
+        echo 'rc=$?'
+{% if cvmfsexec_exe %}
+        [ "$RANK" = 0 ] && printf 'bash %q end\n' "$CVMFS_CHECK"     # what the task read from CVMFS
+{% endif %}
+        printf 'echo $rc > %q; exit $rc\n' "$rcfile"
     } > "$inner"
     {
         echo '#!/bin/bash'

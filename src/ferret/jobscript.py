@@ -110,7 +110,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          run directly with CVMFS_SERVER_URL, CVMFS_REPOS and mount_env; Ferret unpacks nothing
 #   30     a single task runs in task_0/work/ (tasks.dir=own) like each of several, not in the run
 #          directory
-JOB_FORMAT = 30
+#   31     the CVMFS check inside the container also runs when the script ends, and both times logs
+#          each repository's downloads, kB, speed, hit rate, errors and cvmfsexec's cache size
+JOB_FORMAT = 31
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.
