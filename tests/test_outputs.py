@@ -54,7 +54,7 @@ def test_levels_items_and_the_order_they_apply_in(tmp_path, monkeypatch):
     out = O.resolve(["log.ferret=on"])                                     # an item on top
     assert out["log.ferret"] is True and out["record.nodes"] is True
     out = O.resolve(["level=full"])                                        # a level alone: no config items
-    assert all(out[k] is True for k in O.catalog() if k not in O.VALUE_ITEMS) and out["_source"]["record.nodes"] == "--output level=full"
+    assert all(out[k] is True for k in O.catalog() if k not in O.WORD_ITEMS) and out["_source"]["record.nodes"] == "--output level=full"
     out = O.resolve(["level=full", "record.env=off"])
     assert out["record.env"] is False and "env" not in O.record_parts(out)
 

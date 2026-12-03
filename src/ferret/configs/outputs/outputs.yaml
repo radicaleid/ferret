@@ -27,19 +27,22 @@ scratch_keep: {minimal: never, standard: on_failure, full: on_failure}
 
 # Jobs with several tasks: where each task runs and logs. Change any of these in
 # $FERRET_HOME/user/config.yaml, e.g.  outputs: {tasks: {work_dir: run, log: athena.log}}
-# Each task gets <folder><N>/ in the script's working directory, with:
+# Each task gets <folder><N>/ in the script's working directory (N zero-padded to `width` digits;
+# 0: no padding, task_7; inst_ and 3: inst_007, which sorts right past 9), with:
 #   <log>       the script's stdout and stderr (also in the job's output, each line with its task)
 #   <work_dir>/ where the script runs (tasks.dir=own), with links to the files of the working
 #               directory at the start, except `no_links`. A script written for one copy, like an
 #               ATLAS test, otherwise has its copies overwrite each other's files (Perlmutter
 #               2026-12-01: "Text file busy", lost logs). Empty: the script runs in <folder><N>/.
 # dir: own, or shared (the script runs in the working directory; it picks its own paths from
-# $FERRET_TASK; the folder then holds only the log). Per job: --output tasks.dir=shared.
+# $FERRET_TASK; the folder then holds only the log). Per job: --output tasks.dir=shared, and the
+# names: --output tasks.folder=inst_ tasks.width=3 tasks.log=payload.log
 # A single task gets task_0/ the same way (its lines in the job's output without a task number).
 # --stageout paths are relative to the working directory: a task's file is <folder><N>/<work_dir>/<file>.
 tasks:
   dir: own
   folder: task_
+  width: 0
   work_dir: work
   log: script.log
   no_links: [executable_batch, "ferret_*", "globusiri_*", ".globusiri_*", cvmfsexec_logs,
@@ -52,6 +55,9 @@ catalog:
   log.mount_debug:  {where: facility, what: "when /cvmfs fails to mount (Crux): cvmfsexec_logs/, context.txt, a bash -x try, CVMFS server checks"}
   scratch.keep:     {where: facility, what: "keep .ferret/ at the end: never | on_failure | always"}
   tasks.dir:        {where: facility, what: "several tasks: own (each runs in task_<N>/work/, with links to the starting files) | shared (all in the working directory); each logs to task_<N>/script.log (tasks: in outputs.yaml)"}
+  tasks.folder:     {where: facility, what: "each task's folder name before its number (task_; tasks: in outputs.yaml)"}
+  tasks.width:      {where: facility, what: "digits of the task number in its folder name, zero-padded (0: none; 3: inst_007)"}
+  tasks.log:        {where: facility, what: "each task's log file in its folder: the script's stdout and stderr (script.log)"}
   results:          {where: facility, what: "results.tgz: the files the job wrote, with results_manifest.txt (limits: --results-*)"}
   record.scheduler: {where: facility, what: "job record: the scheduler's view at job start (scontrol / qstat -f) and its variables"}
   record.env:       {where: facility, what: "job record: the whole environment at job start, secrets masked"}

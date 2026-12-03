@@ -14,6 +14,7 @@ Plan and reasons: claude/cvmfs-cache-modes-plan.md in the project docs.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 
@@ -126,7 +127,29 @@ def resolve(site: dict) -> dict:
                   "max_node_fraction": cache.get("max_node_fraction")},
         "alien": _alien(alien, mode),
     }
+    _check_alien_apart(cfg)
     return cfg
+
+
+def _inside(path: str, root: str) -> bool:
+    """True when path is root or a folder below it (trailing slashes ignored)."""
+    path, root = os.path.normpath(path), os.path.normpath(root)
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _check_alien_apart(cfg: dict) -> None:
+    """An alien cache can't share a folder with the jobs' own work areas (cvmfs.cache.lustre_root):
+    those areas are made and swept per job, and an alien cache there would be swept too, or would sweep them."""
+    alien, root = cfg["alien"], cfg["cache"]["lustre_root"]
+    if cfg["cache"]["mode"] != "alien" or not root:
+        return
+    for name, path in alien["caches"].items():
+        if name in (alien["use"], alien["lower"]) and (_inside(path, root) or _inside(root, path)):
+            raise CvmfsSettingError(
+                f"cvmfs.cache.alien.caches.{name} ({path}) overlaps cvmfs.cache.lustre_root ({root}), the "
+                f"folder for the jobs' own work areas; give the alien cache a folder of its own, e.g. "
+                f"{os.path.dirname(os.path.normpath(root))}/cvmfs_alien_{name}, then run "
+                f"`ferret cvmfs alien setup --cache {name}`")
 
 
 def _alien(alien: dict, mode: str) -> dict | None:
@@ -156,6 +179,7 @@ def _alien(alien: dict, mode: str) -> dict | None:
     for name, path in caches.items():
         if not str(path).startswith("/"):
             raise CvmfsSettingError(f"cvmfs.cache.alien.caches.{name} must be an absolute path (got {path!r})")
+    caches.update({name: os.path.normpath(str(path)) for name, path in caches.items()})
     out["dir"] = caches[use]
     out["lower_dir"] = caches[out["lower"]] if out["lower"] else None
     return out

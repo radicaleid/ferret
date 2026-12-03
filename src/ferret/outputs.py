@@ -2,8 +2,9 @@
 
 The file lists every item (catalog), named sets of them (levels) and the default level. resolve()
 turns that, your changes in $FERRET_HOME/user/config.yaml (`outputs:`) and per-job `--output`
-items into {item: value}: True/False; scratch.keep is one of never | on_failure | always, and
-tasks.dir own | shared.
+items into {item: value}: True/False; scratch.keep is one of never | on_failure | always,
+tasks.dir own | shared, and the task names tasks.folder, tasks.log (plain names) and tasks.width
+(digits of the task number, 0: no padding).
 
 Order, later wins:
     1. outputs.yaml through the config layers (its `level`, then its `items`)
@@ -22,6 +23,9 @@ KEEP_CHOICES = ("never", "on_failure", "always")
 TASK_DIR_CHOICES = ("own", "shared")
 VALUE_ITEMS = {"scratch.keep": KEEP_CHOICES,      # items that take a word, not on/off
                "tasks.dir": TASK_DIR_CHOICES}
+# the task names: free values, from outputs.yaml `tasks:`, checked by task_settings (the same at every level)
+TASK_NAME_ITEMS = ("tasks.folder", "tasks.log", "tasks.width")
+WORD_ITEMS = (*VALUE_ITEMS, *TASK_NAME_ITEMS)        # every item that is not on/off
 TRUE_WORDS = ("on", "true", "yes", "1")
 FALSE_WORDS = ("off", "false", "no", "0")
 RECORD_PREFIX = "record."
@@ -41,9 +45,11 @@ def _level_items(cfg: dict, level: str) -> dict:
     if level not in levels:
         raise ValueError(f"outputs: unknown level '{level}' (levels: {', '.join(levels)})")
     names = list(cfg.get("catalog") or {}) if levels[level] == "all" else list(levels[level] or [])
-    out = {name: (name in names) for name in cfg.get("catalog") or {} if name not in VALUE_ITEMS}
+    out = {name: (name in names) for name in cfg.get("catalog") or {} if name not in WORD_ITEMS}
     out["scratch.keep"] = (cfg.get("scratch_keep") or {}).get(level, "on_failure")
-    out["tasks.dir"] = str(task_settings(cfg)["dir"])               # the same at every level
+    tasks = task_settings(cfg)                                       # the same at every level
+    out["tasks.dir"] = str(tasks["dir"])
+    out.update({name: tasks[name.split(".", 1)[1]] for name in TASK_NAME_ITEMS})
     return out
 
 
@@ -54,6 +60,9 @@ def _value(name: str, raw, known: dict) -> bool | str:
         if str(raw) not in VALUE_ITEMS[name]:
             raise ValueError(f"outputs: {name} is one of {', '.join(VALUE_ITEMS[name])}, not '{raw}'")
         return str(raw)
+    if name in TASK_NAME_ITEMS:                       # checked here, so a bad --output stops at once
+        key = name.split(".", 1)[1]
+        return task_settings({"tasks": {key: raw}})[key]
     if isinstance(raw, bool):
         return raw
     word = str(raw).strip().lower()
@@ -62,17 +71,28 @@ def _value(name: str, raw, known: dict) -> bool | str:
     raise ValueError(f"outputs: {name} is on or off, not '{raw}'")
 
 
-TASK_DEFAULTS = {"dir": "own", "folder": "task_", "work_dir": "work", "log": "script.log", "no_links": []}
+TASK_DEFAULTS = {"dir": "own", "folder": "task_", "width": 0, "work_dir": "work", "log": "script.log",
+                 "no_links": []}
+MAX_TASK_WIDTH = 9
 
 
-def task_settings(cfg: dict | None = None) -> dict:
-    """outputs.yaml `tasks:` (folder, work_dir, log, no_links, dir) over TASK_DEFAULTS: where each task
-    of a job with several tasks runs and logs."""
+def task_settings(cfg: dict | None = None, out: dict | None = None) -> dict:
+    """outputs.yaml `tasks:` (folder, width, work_dir, log, no_links, dir) over TASK_DEFAULTS, then the
+    resolved items of a run (`out`: tasks.dir, tasks.folder, tasks.log, tasks.width from --output):
+    where each task runs and logs. Task N's folder is <folder><N padded to width digits>/."""
     cfg = settings() if cfg is None else cfg
-    out = {**TASK_DEFAULTS, **(cfg.get("tasks") or {})}
+    out_items = {k.split(".", 1)[1]: v for k, v in (out or {}).items() if k in ("tasks.dir", *TASK_NAME_ITEMS)}
+    out = {**TASK_DEFAULTS, **(cfg.get("tasks") or {}), **out_items}
     for key in ("folder", "log"):
-        if not str(out[key]).strip() or "/" in str(out[key]):
+        out[key] = str(out[key]).strip()
+        if not out[key] or "/" in out[key] or out[key] in (".", ".."):
             raise ValueError(f"outputs tasks.{key}: a plain name, not '{out[key]}'")
+    try:
+        out["width"] = int(out["width"] or 0)
+    except (TypeError, ValueError):
+        raise ValueError(f"outputs tasks.width: a number of digits, not '{out['width']}'") from None
+    if not 0 <= out["width"] <= MAX_TASK_WIDTH:
+        raise ValueError(f"outputs tasks.width: 0 (no padding) to {MAX_TASK_WIDTH}, not {out['width']}")
     out["work_dir"] = str(out["work_dir"] or "").strip("/")
     out["no_links"] = [str(g) for g in out["no_links"] or []]
     return out
@@ -134,3 +154,8 @@ def shortcuts(record: bool = False, no_label: bool = False, no_results: bool = F
     """The older options as --output items: --record = level full, --no-label, --no-results."""
     return [*(["level=full"] if record else []), *(["log.stamp=off"] if no_label else []),
             *(["results=off"] if no_results else [])]
+
+
+def task_folder(tasks: dict, n: int) -> str:
+    """Task n's folder name: tasks.folder and n padded to tasks.width digits (inst_ and 3: inst_007)."""
+    return f"{tasks['folder']}{n:0{tasks['width']}d}"
