@@ -103,9 +103,10 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         launcher=(sw.get("launcher") or str(sw.get("launch_nodes") or "").split(" ")[0] or "mpiexec"),
         task_sep=TASK_SEP,
         # several tasks: each in a folder of its own (outputs: tasks.dir), or all in one; the
-        # folder, work folder, log and links come from outputs.yaml `tasks:`
+        # folder, number width, work folder, log and links come from outputs.yaml `tasks:`, and the
+        # folder, width and log can be changed per job (--output tasks.folder=inst_ tasks.width=3)
         task_own_dir=out.get("tasks.dir", "own") == "own",
-        tasks=O.task_settings(),
+        tasks=O.task_settings(out=out),
         scratch_dir=SCRATCH_DIR,
         tmpdir=sw.get("tmpdir") or DEFAULT_TMPDIR,      # when the job's TMPDIR is not usable in a container
         job_cgroup=sw.get("job_cgroup"),                # the job's memory cgroup on a node (record.nodes)

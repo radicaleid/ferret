@@ -509,6 +509,28 @@ def test_task_folders_and_logs(tmp_path, monkeypatch):
     assert (run / "copy1" / "out.txt").read_text().strip() == str(run / "copy1" / "run")
 
 
+
+def test_a_job_names_its_task_folders_and_logs(tmp_path):
+    """hpcb (2026-12-03): one folder per instance, inst_NNN/payload.log, in an order that sorts right
+    (inst_010 after inst_002): --output tasks.folder, tasks.width and tasks.log set them per job, as
+    tasks.dir already could; bad values stop at planning."""
+    from ferret import outputs as O
+    out = O.resolve(["tasks.folder=inst_", "tasks.width=3", "tasks.log=payload.log"])
+    assert (out["tasks.folder"], out["tasks.width"], out["tasks.log"]) == ("inst_", 3, "payload.log")
+    assert O.task_folder(O.task_settings(out=out), 7) == "inst_007"
+    assert O.task_folder(O.task_settings(), 7) == "task_7"                    # default: no padding
+    res, _ = _own_dir_run(tmp_path, out)
+    assert res.returncode == 0, res.stderr
+    run = tmp_path / "run0"
+    for t in (0, 1):
+        assert (run / f"inst_00{t}" / "payload.log").exists()
+        assert (run / f"inst_00{t}" / "work" / "log.EVNTtoHITS").read_text() == f"task {t}\n"
+    assert not list(run.glob("task_*"))
+    for bad, msg in (("tasks.width=x", "a number of digits"), ("tasks.width=12", "0 \\(no padding\\) to 9"),
+                     ("tasks.folder=a/b", "a plain name"), ("tasks.log=..", "a plain name")):
+        with pytest.raises(ValueError, match=msg):
+            O.resolve([bad])
+
 def test_each_task_has_a_log_and_its_leftovers_cannot_hold_the_job(tmp_path):
     """Crux 2026-12-01 (job 382150): the job did not end after the tasks did. A task that leaves a
     process behind holding its output must not keep the job open: the task writes to its log in a

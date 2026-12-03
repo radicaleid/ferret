@@ -66,13 +66,23 @@ def test_settings_are_checked_and_name_the_key():
            ({"cache": {"mode": "alien", "alien": {"caches": {"a": "/x", "b": "/y"}, "use": "a", "lower": "b"}}},
             "lower needs write: true"),
            ({"cache": {"mode": "alien", "alien": {"caches": {"a": "rel"}, "use": "a"}}}, "must be an absolute path"),
-           ({"task_mount_retries": -1}, "0 or more")]
+           ({"task_mount_retries": -1}, "0 or more"),
+           # the alien cache can't be the jobs' work-area root (a trailing slash doesn't hide it), nor inside it
+           ({"cache": {"mode": "alien", "lustre_root": "/lus/w/cvmfsexec_cache",
+                       "alien": {"caches": {"t": "/lus/w/cvmfsexec_cache/"}, "use": "t"}}},
+            r"overlaps cvmfs.cache.lustre_root .* /lus/w/cvmfs_alien_t, then run `ferret cvmfs alien setup --cache t`"),
+           ({"cache": {"mode": "alien", "lustre_root": "/lus/w/cvmfsexec_cache",
+                       "alien": {"caches": {"t": "/lus/w/cvmfsexec_cache/a"}, "use": "t"}}}, "overlaps")]
     for change, msg in bad:
         s = copy.deepcopy(site)
         for k, v in change.items():
             s["cvmfs"][k] = {**s["cvmfs"].get(k, {}), **v} if isinstance(v, dict) else v
         with pytest.raises(C.CvmfsSettingError, match=msg):
             C.resolve(s)
+    ok = copy.deepcopy(site)                                       # a folder beside the root is fine
+    ok["cvmfs"]["cache"].update(mode="alien", lustre_root="/lus/w/cvmfsexec_cache",
+                                alien={"caches": {"t": "/lus/w/cvmfs_alien_t/"}, "use": "t"})
+    assert C.resolve(ok)["alien"]["dir"] == "/lus/w/cvmfs_alien_t"
 
 
 def test_the_default_local_lines_for_each_mode():
@@ -138,14 +148,19 @@ def test_alien_mode_checks_the_cache_and_writes_it_group_writable(tmp_path):
     site["cvmfs"]["cache"]["alien"].update(caches={"test": str(tmp_path / "alien_test")}, use="test", write=True)
     res, _ = _run(tmp_path, site)
     assert res.returncode == 89, res.stderr
-    assert f"the alien cache {tmp_path}/alien_test is missing or not readable" in res.stderr and "payload ran" not in res.stdout
+    assert f"the alien cache 'test' ({tmp_path}/alien_test) does not exist; run: ferret cvmfs alien setup --cache test" \
+        in res.stderr and "payload ran" not in res.stdout
+    (tmp_path / "alien_test").mkdir()                                          # a plain folder, never set up
+    res, _ = _run(tmp_path / "1", site)
+    assert res.returncode == 89 and "is not set up as an alien cache (no txn/ or 00..ff/)" in res.stderr
+    (tmp_path / "alien_test").rmdir()
     _alien_cache(tmp_path / "alien_test")
     res, run_dir = _run(tmp_path / "2", site, '#!/bin/bash\necho "umask=$(umask) cache=[$FERRET_CVMFS_CACHE_DIR]"\n')
     assert res.returncode == 0, res.stderr
     assert "umask=0002 cache=[]" in res.stdout                                 # the shared cache isn't measured
     used = (run_dir / "cvmfsexec_logs" / "alien0-first" / "default.local").read_text()
     assert f"CVMFS_ALIEN_CACHE='{tmp_path}/alien_test'" in used and "CVMFS_SHARED_CACHE='no'" in used
-    assert f"cvmfs: alien cache {tmp_path}/alien_test (write)" in res.stderr
+    assert f"cvmfs: alien cache 'test' {tmp_path}/alien_test (write)" in res.stderr
 
 
 def test_task_mode_gives_each_task_its_own_mount_and_retries_only_when_set(tmp_path):

@@ -337,8 +337,9 @@ STARTER="$SCRATCH/tasks.$RANK.sh"
         "$DONE_FILE" "$SCRATCH/jobinfo" {{ 1 if record_usage else 0 }} {{ 1 if record_nodes else 0 }} "$JOB_CGROUP" "$JOB_CGROUP_SEEN"
     printf 'NETWORK_FILE=%q\n' "$NETWORK_FILE"
     printf 'TASK_MOUNT=%q\n' "{% if cvmfsexec_exe and ferret_mount and cache.mode == 'task' %}$SCRATCH/task_mount.$RANK.sh{% endif %}"   # cvmfs.cache.mode task
-    printf 'OWN_DIR=%q DIR_PREFIX=%q WORK_DIR=%q TASK_LOG=%q SCRATCH_NAME=%q\n' {{ 1 if task_own_dir else 0 }} \
-        {{ tasks.folder | tojson }} {{ tasks.work_dir | tojson }} {{ tasks.log | tojson }} {{ scratch_dir | tojson }}
+    printf 'OWN_DIR=%q DIR_PREFIX=%q DIR_WIDTH=%q WORK_DIR=%q TASK_LOG=%q SCRATCH_NAME=%q\n' {{ 1 if task_own_dir else 0 }} \
+        {{ tasks.folder | tojson }} {{ tasks.width | int }} {{ tasks.work_dir | tojson }} {{ tasks.log | tojson }} \
+        {{ scratch_dir | tojson }}
     # walltime_stop (the job script's FERRET_STOP_*): when and how this node's tasks are stopped
     printf 'STOP_AT=%q STOP_SIGNAL=%q STOP_GRACE_S=%q STOP_REASON=%q\n' "${FERRET_STOP_AT:-}" \
         "${FERRET_STOP_SIGNAL:-TERM}" "${FERRET_STOP_GRACE_S:-60}" "${FERRET_STOP_REASON:-}"
@@ -413,9 +414,12 @@ if [ "$OWN_DIR" = 1 ]; then
         [ "$skip" = 1 ] || START_FILES+=("$PWD/$f")
     done
 fi
+task_name() {       # <task>: its folder's name, tasks.folder and the number padded to tasks.width
+    printf '%s%0*d' "$DIR_PREFIX" "$DIR_WIDTH" "$1"     # (task_ and 0: task_7; inst_ and 3: inst_007)
+}
 task_folders() {    # <task>: make the task's folder (and, tasks.dir=own, its work folder with the
     # links), the same for one task as for several: the script of task 0 runs in task_0/work/
-    local top="$PWD/$DIR_PREFIX$1" f
+    local top="$PWD/$(task_name "$1")" f
     TASK_TOP="$top" TASK_WORK=""
     mkdir -p "$top" || return 1
     [ "$OWN_DIR" = 1 ] || return 0                              # tasks.dir=shared: the script runs here, in $PWD
@@ -457,7 +461,7 @@ start_task() {      # <local number>: one task in the background
         # job's output open (the job would not end). The job's output shows the same lines. One task
         # in the job: it runs in task_0/work/ too, its lines in the job's output without a task number.
         if ! task_folders "$task"; then
-            echo "[ferret batch] task $task: cannot make $PWD/$DIR_PREFIX$task" >&2
+            echo "[ferret batch] task $task: cannot make $PWD/$(task_name "$task")" >&2
             echo "$task {{ job_exit.no_job_dir }}" >> "$DONE_FILE"; exit {{ job_exit.no_job_dir }}
         fi
         log="$TASK_TOP/$TASK_LOG"
@@ -754,16 +758,25 @@ keep_default_local() {  # <work area> <dest>: the default.local the mount used (
     return 0
 }
 
-alien_usable() {        # <folder> <read|write>: an alien cache this job can use (cvmfs.cache.alien)
-    if [ ! -d "$1/txn" ] || [ ! -r "$1" ] || [ ! -x "$1" ]; then
-        log "ERROR: the alien cache $1 is missing or not readable (cvmfs.cache.alien; ferret cvmfs alien check)"
+alien_usable() {        # <folder> <read|write> <cache name>: an alien cache this job can use (cvmfs.cache.alien)
+    local fix="run: ferret cvmfs alien setup --cache $3 (or check)"
+    if [ ! -e "$1" ]; then
+        log "ERROR: the alien cache '$3' ($1) does not exist; $fix"
+        return 1
+    fi
+    if [ ! -d "$1" ] || [ ! -r "$1" ] || [ ! -x "$1" ]; then
+        log "ERROR: the alien cache '$3' ($1) is not a folder $(id -un) can read; check its permissions and group"
+        return 1
+    fi
+    if [ ! -d "$1/txn" ] || [ ! -d "$1/00" ] || [ ! -d "$1/ff" ]; then
+        log "ERROR: the alien cache '$3' ($1) is not set up as an alien cache (no txn/ or 00..ff/); $fix"
         return 1
     fi
     if [ "$2" = write ] && [ ! -w "$1/txn" ]; then
-        log "ERROR: the alien cache $1: txn/ is not writable for $(id -un) (write: true; ferret cvmfs alien check)"
+        log "ERROR: the alien cache '$3' ($1): txn/ is not writable for $(id -un) (write: true); $fix"
         return 1
     fi
-    log "cvmfs: alien cache $1 ($2)"
+    log "cvmfs: alien cache '$3' $1 ($2)"
 }
 
 keep_mount_logs() {     # <cvmfsexec dir> <dest>: its small text files (CVMFS client logs), for results.tgz
@@ -838,10 +851,10 @@ run_in_apptainer() {
     add_bind "$(dirname "{{ cvmfsexec_exe }}")"
 {% if cache.mode == 'alien' %}
     # the alien cache (cvmfs.cache.alien {{ alien.use }}{% if alien.lower %} over {{ alien.lower }}{% endif %}): there and usable, or the job stops
-    alien_usable "{{ alien.dir }}" {{ 'write' if alien.write else 'read' }} || return {{ job_exit.no_alien_cache }}
+    alien_usable "{{ alien.dir }}" {{ 'write' if alien.write else 'read' }} "{{ alien.use }}" || return {{ job_exit.no_alien_cache }}
     add_bind "{{ alien.dir }}"
 {% if alien.lower_dir %}
-    alien_usable "{{ alien.lower_dir }}" read || return {{ job_exit.no_alien_cache }}
+    alien_usable "{{ alien.lower_dir }}" read "{{ alien.lower }}" || return {{ job_exit.no_alien_cache }}
     add_bind "{{ alien.lower_dir }}"
 {% endif %}
 {% endif %}
