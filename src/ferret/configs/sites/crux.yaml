@@ -120,6 +120,15 @@ cvmfs:
     # or lustre_root when lustre_follow_globusiri is false or there is no GlobusIRI config
     lustre_follow_globusiri: true
     lustre_root: null
+    # In memory: each mount keeps its cache in RAM with CVMFS's cvmfs_cache_ram plugin (in cvmfsexec's
+    # dist). One per node (modes node, alien) or one per task (mode task: tasks x size per node). It
+    # counts against the job's memory, and must hold every file the job has open at once.
+    #   node | task: alone, or over_disk: true in front of the mode's disk cache (quota_mb)
+    #   alien: in front of the alien cache (tiered; write: true adds new files to the alien cache
+    #          as before); not with alien.lower
+    memory:
+      size: null                   # off; MB (at least 100), or a share of the node's RAM: "10%"
+      over_disk: false
     # The alien cache: one folder on Eagle that every job's CVMFS client reads from and adds to,
     # shared with production jobs. Several can exist side by side (caches); jobs use one (use),
     # optionally over another read-only (lower). Ordinary jobs never create, check or clean it;

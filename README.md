@@ -254,6 +254,13 @@ The ready-made batch script comes from the site profile; `ferret --site perlmutt
 | `task` | one per task: each task mounts /cvmfs itself; a failed mount is retried inside the container only `cvmfs.task_mount_retries` times, else the task ends with 90 | `task<T>-<try>` |
 | `alien` | a shared folder kept between jobs, production's too (`alien.caches`, `use`, optionally over a read-only `lower`; `write: false` reads it only, with a per-node cache in front). It must exist, or the job stops with 89 | `alien<N>-<try>` (workspace only) |
 
+**In memory (`cvmfs.cache.memory`, job format 34; off by default).** `size: 4000` (MB, at least 100) or `size: "10%"` (of the node's RAM) keeps each mount's cache in RAM with CVMFS's `cvmfs_cache_ram` plugin, taken from the cvmfsexec's own `dist/` (`scripts/build_cvmfsexec.sh` lists the plugins in its `.info`; a cvmfsexec without it stops the mount with a message). It works with every mode:
+- **`node`:** one RAM cache per node.
+- **`task`:** one per task, so a node uses tasks × size.
+- **`alien`:** the RAM cache sits in front of the alien cache (a CVMFS tiered cache). With `write: true`, new files are still added to the alien cache; with `write: false`, it is only read. It can't be combined with `alien.lower`, because CVMFS has a single tier.
+
+For `node` and `task`, `over_disk: true` keeps the disk cache (`quota_mb`) under the RAM one. The RAM counts against the job's memory, and it must hold every file the job has open at once. On Crux, `job_tmp` is already in memory, so the plugin's gains there are a fixed size and eviction.
+
 `cvmfs.cache.base` is where the work areas go:
 - **`job_tmp` (default):** the scheduler's per-job folder on each node, the first of `job_tmp_paths` that exists. On Crux that is `/var/tmp/pbs.<job id>`, held in memory, which the scheduler removes even after a failed job.
 - **`node_local`:** `software.tmpdir`.

@@ -119,7 +119,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #   33     task folders: tasks.folder, tasks.log and tasks.width (the number zero-padded) can be set per
 #          job with --output, like tasks.dir (hpcb: inst_ and 3 digits, payload.log); an alien cache
 #          can't overlap cvmfs.cache.lustre_root, and its check names the cause and the setup command
-JOB_FORMAT = 33
+#   34     cvmfs.cache.memory: each mount's cache in RAM (CVMFS's cvmfs_cache_ram plugin from the
+#          cvmfsexec's dist), alone, over the node/task disk cache, or in front of the alien cache
+JOB_FORMAT = 34
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.

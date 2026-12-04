@@ -166,8 +166,13 @@ CVMFS_ROOT="{{ cache.base }}"
 CVMFS_JOB="${PBS_JOBID:-${SLURM_JOB_ID:-local$$}}"
 CVMFS_JOB="${CVMFS_JOB%%.*}"                  # the job number: <root>/<job number>/<area>
 CVMFS_JOB_ROOT="$CVMFS_ROOT/$CVMFS_JOB"
+export FERRET_CVMFS_JOB="$CVMFS_JOB"           # for the mount script (the RAM cache's socket folder)
 # whatever this node's leader leaves there goes when it exits (the areas are removed after each try too)
+{% if cache.memory %}
+trap 'rm -rf "$CVMFS_JOB_ROOT" "/tmp/ferret_cvmfs.$(id -u).$CVMFS_JOB" 2>/dev/null' EXIT
+{% else %}
 trap 'rm -rf "$CVMFS_JOB_ROOT" 2>/dev/null' EXIT
+{% endif %}
 {% if cache.base not in ('job_tmp', 'node_local') %}
 # A shared root (base lustre or a path): the areas of a killed job stay there; node 0 removes your own
 # whose job the scheduler no longer knows (an hour old at least; only when it can ask the scheduler).
@@ -615,7 +620,9 @@ area=$1
 shift
 cmd=("$@")
 export FERRET_CVMFS_WORK=$area         # for Ferret's cvmfs_check.sh
-{% if cache.mode in ('node', 'task') %}
+{% if cache.memory and not (cache.mode != 'alien' and cache.memory.over_disk) %}
+export FERRET_CVMFS_CACHE_DIR=""       # the cache is in RAM (the plugin's process): not measured as a folder
+{% elif cache.mode in ('node', 'task') %}
 export FERRET_CVMFS_CACHE_DIR=$area/cache
 {% elif not alien.write %}
 export FERRET_CVMFS_CACHE_DIR=$area/upper
@@ -636,6 +643,25 @@ fi
 local_file="$area/.cvmfsexec/dist/etc/cvmfs/default.local"
 [ -f "$local_file" ] || { echo "[ferret batch] no $local_file after cvmfsexec unpacked itself" >&2; exit 1; }
 mkdir -p "$area/cache" "$area/workspace" "$area/upper"
+dist="$area/.cvmfsexec/dist"           # ${dist} in Ferret's lines
+{% if cache.memory %}
+# cvmfs.cache.memory: CVMFS's in-memory cache plugin, from this cvmfsexec's own client package. The
+# first repository's client starts it, the last one stops it; its size and socket go in cache_ram.conf.
+# A UNIX socket path is at most ~107 bytes: a long work-area path puts it in /tmp/ferret_cvmfs.<uid>.<job>/
+# instead (the node's leader removes that folder when it exits).
+plugin="$dist/{{ ram_plugin }}"
+if [ ! -x "$plugin" ]; then
+    echo "[ferret batch] ERROR: this cvmfsexec has no in-memory cache plugin ($plugin is missing): rebuild it with scripts/build_cvmfsexec.sh, or set cvmfs.cache.memory.size: null" >&2
+    exit 1
+fi
+sock="$area/ram.sock"
+if [ "${#sock}" -gt 100 ]; then
+    sock_dir="/tmp/ferret_cvmfs.$(id -u).${FERRET_CVMFS_JOB:-$$}"
+    mkdir -p "$sock_dir" && chmod 700 "$sock_dir" || { echo "[ferret batch] cannot create $sock_dir (cvmfs.cache.memory)" >&2; exit 1; }
+    sock="$sock_dir/$(basename "$area").sock"
+fi
+printf 'CVMFS_CACHE_PLUGIN_LOCATOR=unix=%s\nCVMFS_CACHE_PLUGIN_SIZE=%s\n' "$sock" "{{ cache.memory.size }}" > "$area/cache_ram.conf"
+{% endif %}
 cat >> "$local_file" <<FERRET_LOCAL
 {% for line in local_lines %}
 {{ line }}
