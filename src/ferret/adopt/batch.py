@@ -81,9 +81,11 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         binds=list(sw.get("container_binds") or []),
         apptainer_paths=list(sw.get("apptainer_paths") or []),
         module_sets=list(sw.get("host_module_sets") or []),
-        cvmfs_probe=cv["probe"] or pre["cvmfs_probe"],     # /cvmfs on the node? (else cvmfsexec)
+        # /cvmfs on the node? (else cvmfsexec); cvmfs.mount none: not looked for, the job runs without it
+        cvmfs_probe=(cv["probe"] or pre["cvmfs_probe"]) if cv["mounting"] else None,
         # what the presets need on the node (the site's probe path wins when a preset needs one)
-        native_probe=(cv["probe"] or pre["cvmfs_probe"]) if pre["cvmfs_probe"] else None,
+        native_probe=(cv["probe"] or pre["cvmfs_probe"]) if pre["cvmfs_probe"] and cv["mounting"] else None,
+        no_cvmfs=not cv["mounting"],
         cvmfsexec_exe=cv["exe"], cvmfsexec_name=cv["exe_name"], mount_cvmfs=cv["mount"],
         # cvmfs.mount: ferret = Ferret runs the self-extracting cvmfsexec with its own default.local lines
         ferret_mount=str(cv["mount"] or "") == FERRET_MOUNT,

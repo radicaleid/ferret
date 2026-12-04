@@ -318,3 +318,19 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
     res, _ = _run(tmp_path / "3", site)
     assert res.returncode != 0 and "this cvmfsexec has no in-memory cache plugin" in res.stderr
     assert "payload ran" not in res.stdout
+
+
+def test_mount_none_runs_in_the_image_without_cvmfs(tmp_path):
+    """cvmfs.mount: none (--site-set cvmfs.mount=none): the job runs in its image with no cvmfsexec at
+    all, e.g. the job that builds a new cvmfsexec; required settings stay as they are."""
+    site = crux_site(tmp_path)
+    site["cvmfs"]["mount"] = "none"
+    cv = C.resolve(site)
+    assert cv["exe"] is None and cv["mount"] is None and not cv["mounting"]
+    assert C.resolve(test_site("perlmutter"))["mounting"]                     # null: as before
+    res, run_dir = _run(tmp_path, site, '#!/bin/bash\necho "payload ran; cvmfs=[$(ls /cvmfs 2>/dev/null)]"\n')
+    assert res.returncode == 0, res.stderr
+    assert "payload ran" in res.stdout
+    assert "no /cvmfs in the image (cvmfs.mount: none)" in res.stderr
+    assert "with cvmfsexec" not in res.stderr
+    assert not (tmp_path / "cache" / "1234").exists() or not any((tmp_path / "cache" / "1234").iterdir())
