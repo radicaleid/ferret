@@ -8,7 +8,7 @@ import os
 import time
 
 import pytest
-from helpers import IMAGE, crux_site, run_job, tar_names, test_site, workflow
+from helpers import IMAGE, crux_site, fake_cvmfsexec, run_job, tar_names, test_site, workflow
 
 from ferret import adopt, cvmfs_alien
 from ferret import cvmfs_config as C
@@ -112,6 +112,48 @@ def test_the_default_local_lines_for_each_mode():
             "CVMFS_CACHE_upper_QUOTA_LIMIT='4000'", "CVMFS_CACHE_alien_ALIEN='/lus/p/alien'",
             "CVMFS_CACHE_ferret_LOWER_READONLY='yes'"} <= set(lines)
     assert not any(line.startswith("CVMFS_ALIEN_CACHE") for line in lines)        # never written
+
+
+
+def test_memory_settings_and_lines():
+    """cvmfs.cache.memory (job format 34): MB or a share of RAM, checked; the RAM plugin alone, in front
+    of the node/task disk cache, or in front of the alien cache (written or read-only)."""
+    site = copy.deepcopy(test_site("crux"))
+    cache = site["cvmfs"]["cache"]
+    assert C.resolve(site)["cache"]["memory"] is None                            # off by default
+    for size, msg in ((50, "at least 100"), ("4GB", "MB"), ("0%", "1% to 80%"), ("95%", "1% to 80%")):
+        cache["memory"] = {"size": size}
+        with pytest.raises(C.CvmfsSettingError, match=msg):
+            C.resolve(site)
+    cache["memory"] = {"size": "10%"}
+    assert C.resolve(site)["cache"]["memory"] == {"size": "10%", "over_disk": False}
+    ram = {"CVMFS_CACHE_ram_TYPE='external'",
+           'CVMFS_CACHE_ram_CMDLINE="${dist}/usr/libexec/cvmfs/cache/cvmfs_cache_ram,${area}/cache_ram.conf"',
+           'CVMFS_CACHE_ram_LOCATOR="unix=${sock}"'}
+    lines = set(C.local_lines(C.resolve(site)))                                 # RAM only
+    assert ram | {"CVMFS_CACHE_PRIMARY='ram'", 'CVMFS_WORKSPACE="${area}/workspace"'} <= lines
+    assert 'CVMFS_CACHE_BASE="${area}/cache"' not in lines
+    cache.update(memory={"size": 4000, "over_disk": True}, quota_mb=8000)       # RAM over the disk cache
+    lines = set(C.local_lines(C.resolve(site)))
+    assert ram | {"CVMFS_CACHE_ferret_UPPER='ram'", "CVMFS_CACHE_ferret_LOWER='disk'",
+                  "CVMFS_CACHE_ferret_LOWER_READONLY='no'", 'CVMFS_CACHE_disk_BASE="${area}/cache"',
+                  "CVMFS_CACHE_disk_QUOTA_LIMIT='8000'"} <= lines
+    cache.update(mode="alien", memory={"size": 4000})                          # RAM over the alien cache
+    cache["alien"].update(caches={"p": "/lus/p/alien", "t": "/lus/t/alien"}, use="t", write=True)
+    lines = set(C.local_lines(C.resolve(site)))
+    assert ram | {"CVMFS_CACHE_ferret_LOWER='alien'", "CVMFS_CACHE_alien_ALIEN='/lus/t/alien'",
+                  "CVMFS_CACHE_ferret_LOWER_READONLY='no'"} <= lines              # write: true fills it
+    assert not any(line.startswith(("CVMFS_ALIEN_CACHE", "CVMFS_CACHE_upper")) for line in lines)
+    cache["alien"]["write"] = False
+    assert "CVMFS_CACHE_ferret_LOWER_READONLY='yes'" in C.local_lines(C.resolve(site))
+    assert any("memory: 4000 MB per node" in line for line in C.describe(C.resolve(site)))
+    cache["alien"].update(write=True, lower="p")
+    with pytest.raises(C.CvmfsSettingError, match="one tiered layer"):
+        C.resolve(site)
+    cache["alien"]["lower"] = None
+    cache["memory"]["over_disk"] = True
+    with pytest.raises(C.CvmfsSettingError, match="over_disk is for modes node and task"):
+        C.resolve(site)
 
 
 # ---- jobs ------------------------------------------------------------------------------------------------
@@ -248,3 +290,31 @@ def test_discovery_times_the_pinned_server_first():
     facts = record._cvmfs_facts(test_site("crux"))
     assert facts["probe_urls"][0] == "http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch/.cvmfspublished"
     assert len(facts["probe_urls"]) == 4 and facts["count_root"] is None       # base job_tmp: nothing shared to count
+
+
+def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
+    """Mode node in memory: the plugin's command line and socket point into the unpacked cvmfsexec and
+    the work area; a long work-area path moves the socket to /tmp/ferret_cvmfs.<uid>.<job>/, which goes
+    when the job ends; a cvmfsexec without the plugin stops the mount with a message naming the fix."""
+    site = crux_site(tmp_path)
+    site["cvmfs"]["cache"]["memory"] = {"size": "10%"}
+    res, run_dir = _run(tmp_path, site, '#!/bin/bash\necho "cache=[$FERRET_CVMFS_CACHE_DIR]"\n')
+    assert res.returncode == 0, res.stderr
+    assert "cache=[]" in res.stdout                                           # in RAM: no folder to measure
+    used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
+    area = f"{tmp_path}/cache/1234/node0-first"
+    assert f'CVMFS_CACHE_ram_CMDLINE="{area}/.cvmfsexec/dist/usr/libexec/cvmfs/cache/cvmfs_cache_ram,' \
+           f'{area}/cache_ram.conf"' in used and f'CVMFS_CACHE_ram_LOCATOR="unix={area}/ram.sock"' in used
+    # a long path: the socket goes to /tmp, and away with the job
+    long_base = tmp_path / ("x" * 90)
+    site["cvmfs"]["cache"]["base"] = str(long_base)
+    res, run_dir = _run(tmp_path / "2", site, env={"PBS_JOBID": "98765.crux"})
+    assert res.returncode == 0, res.stderr
+    used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
+    assert f'CVMFS_CACHE_ram_LOCATOR="unix=/tmp/ferret_cvmfs.{os.getuid()}.98765/node0-first.sock"' in used
+    assert not os.path.exists(f"/tmp/ferret_cvmfs.{os.getuid()}.98765")
+    # no plugin in this cvmfsexec
+    fake_cvmfsexec(site["cvmfs"]["exe"], ram_plugin=False)
+    res, _ = _run(tmp_path / "3", site)
+    assert res.returncode != 0 and "this cvmfsexec has no in-memory cache plugin" in res.stderr
+    assert "payload ran" not in res.stdout

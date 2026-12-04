@@ -106,6 +106,8 @@ mkdir -p "$WORK/out"
 ./makedist -o "$WORK/out/cvmfsexec" >&2 || die "makedist -o failed"
 EXEC_VERSION=$("$WORK/out/cvmfsexec" -v 2>/dev/null | tail -n 1 | tr -d '[:space:]') || true
 [ -n "$EXEC_VERSION" ] || die "the new file does not report a version (cvmfsexec -v)"
+# the cache plugins in the client package (cvmfs_cache_ram: Ferret's cvmfs.cache.memory)
+CACHE_PLUGINS=$(ls dist/usr/libexec/cvmfs/cache 2>/dev/null | tr '\n' ' ') || true
 CVMFS_CLIENT=$(LD_LIBRARY_PATH="dist/usr/lib64:dist/usr/lib" dist/usr/bin/cvmfs2 --version 2>/dev/null |
                grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1) || true
 NAME=${NAME:-cvmfsexec_${EXEC_VERSION}_${EL}}
@@ -128,13 +130,14 @@ cat > "$TARGET.info" <<INFO
 built=$(date -u '+%Y-%m-%d %H:%M:%S UTC') by $(id -un) on $(hostname -s)
 cvmfsexec=$EXEC_VERSION ($REF, $COMMIT, $REPO)
 cvmfs_client=${CVMFS_CLIENT:-unknown}
+cache_plugins=${CACHE_PLUGINS:-none}
 source=$SOURCE
 machine=$MACHINE
 local_settings_from=${KEEP_LOCAL:-none}
 sha256=$SUM
 INFO
 [ -z "$GROUP" ] || chgrp "$GROUP" "$TARGET.info"
-say "installed $TARGET (cvmfsexec $EXEC_VERSION, CVMFS ${CVMFS_CLIENT:-unknown})"
+say "installed $TARGET (cvmfsexec $EXEC_VERSION, CVMFS ${CVMFS_CLIENT:-unknown}; cache plugins: ${CACHE_PLUGINS:-none})"
 
 # ---- 5. a real mount with it (optional: needs user namespaces, fuse and the network here) -------------
 if [ "$TEST_MOUNT" = 1 ]; then

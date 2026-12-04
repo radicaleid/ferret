@@ -10,6 +10,9 @@ Cache modes (cvmfs.cache.mode), all set through lines Ferret adds to cvmfsexec's
   task   one cache per task: each task mounts /cvmfs with its own cvmfsexec
   alien  a shared folder kept between jobs (cvmfs.cache.alien), production's too; optionally
          read-only (write: false: a per-node cache in front of it) or over another one (lower)
+In memory (cvmfs.cache.memory.size, off by default), with any mode: each mount (one per node, or one
+per task in mode task) keeps its cache in RAM with CVMFS's cvmfs_cache_ram plugin, alone, or in front
+of the mode's disk cache (over_disk) or of the alien cache (a tiered cache: RAM upper, alien lower).
 Plan and reasons: claude/cvmfs-cache-modes-plan.md in the project docs.
 """
 from __future__ import annotations
@@ -33,6 +36,12 @@ OLD_NAMES = {
 MANAGED = re.compile(r"^CVMFS_(CACHE_\w+|ALIEN_CACHE|QUOTA_LIMIT|SHARED_CACHE|WORKSPACE|MOUNT_DIR|USYSLOG)$")
 CLIENT_KEY = re.compile(r"^CVMFS_[A-Z0-9_]+$")
 AREA = "${area}"                                  # in default.local lines: the mount's work area
+DIST = "${dist}"                                  # ... the unpacked cvmfsexec's dist/ folder
+SOCK = "${sock}"                                  # ... the in-memory cache plugin's socket
+SHELL_VARS = (AREA, DIST, SOCK)                   # filled in by the mount script, not escaped
+RAM_PLUGIN = "usr/libexec/cvmfs/cache/cvmfs_cache_ram"   # in cvmfsexec's dist/ (the CVMFS client package)
+RAM_MIN_MB = 100                                  # the plugin's own minimum heap
+RAM_MAX_PERCENT = 80
 _warned: set[str] = set()
 
 
@@ -127,8 +136,37 @@ def resolve(site: dict) -> dict:
                   "max_node_fraction": cache.get("max_node_fraction")},
         "alien": _alien(alien, mode),
     }
+    cfg["cache"]["memory"] = _memory(cache.get("memory") or {}, mode, cfg["alien"])
     _check_alien_apart(cfg)
     return cfg
+
+
+def _memory(memory: dict, mode: str, alien: dict) -> dict | None:
+    """cvmfs.cache.memory: None (off), or {size: CVMFS_CACHE_PLUGIN_SIZE, over_disk}. size is MB
+    (a number, at least 100) or a share of the node's RAM ("10%"), for each mount."""
+    size = memory.get("size")
+    if size in (None, 0, "", False):
+        return None
+    text = str(size).strip()
+    if text.endswith("%"):
+        try:
+            percent = int(text[:-1])
+        except ValueError:
+            percent = 0
+        if not 1 <= percent <= RAM_MAX_PERCENT:
+            raise CvmfsSettingError(f"cvmfs.cache.memory.size: a share of the node's RAM is 1% to "
+                                    f"{RAM_MAX_PERCENT}% (got {size!r})")
+    elif not text.isdigit() or int(text) < RAM_MIN_MB:
+        raise CvmfsSettingError(f"cvmfs.cache.memory.size is MB (at least {RAM_MIN_MB}) or a share of the "
+                                f"node's RAM like \"10%\", or null for off (got {size!r})")
+    over_disk = bool(memory.get("over_disk", False))
+    if mode == "alien" and alien.get("lower"):
+        raise CvmfsSettingError("cvmfs.cache.memory with cvmfs.cache.alien.lower: CVMFS has one tiered layer "
+                                "(RAM over the alien cache); drop alien.lower or memory.size")
+    if mode == "alien" and over_disk:
+        raise CvmfsSettingError("cvmfs.cache.memory.over_disk is for modes node and task; in mode alien the "
+                                "RAM cache is always in front of the alien cache")
+    return {"size": text, "over_disk": over_disk}
 
 
 def _inside(path: str, root: str) -> bool:
@@ -188,42 +226,69 @@ def _alien(alien: dict, mode: str) -> dict | None:
 # ---- what Ferret adds to cvmfsexec's default.local ------------------------------------------------------
 
 def _line(key: str, value) -> str:
-    """KEY='value' for the default.local heredoc: ${area} stays for the shell, other $, ` and \\ escaped."""
-    text = str(value).replace("\\", "\\\\").replace("`", "\\`").replace("$", "\\$").replace("\\${area}", "${area}")
-    return f"{key}='{text}'" if "${area}" not in text else f'{key}="{text}"'
+    """KEY='value' for the default.local heredoc: ${area}, ${dist} and ${sock} stay for the shell,
+    other $, ` and \\ are escaped."""
+    text = str(value).replace("\\", "\\\\").replace("`", "\\`").replace("$", "\\$")
+    for var in SHELL_VARS:
+        text = text.replace("\\" + var, var)
+    return f'{key}="{text}"' if any(var in text for var in SHELL_VARS) else f"{key}='{text}'"
+
+
+def _ram_lines(name: str = "ram") -> list[str]:
+    """The in-memory cache instance: CVMFS's cvmfs_cache_ram plugin, started by the first client of the
+    mount and stopped by the last; its size and socket are in ${area}/cache_ram.conf (the mount script)."""
+    return [_line(f"CVMFS_CACHE_{name}_TYPE", "external"),
+            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"{DIST}/{RAM_PLUGIN},{AREA}/cache_ram.conf"),
+            _line(f"CVMFS_CACHE_{name}_LOCATOR", f"unix={SOCK}")]
+
+
+def _tiered(upper: str, lower: str, lower_readonly: bool) -> list[str]:
+    """CVMFS's tiered cache 'ferret': a fast upper layer in front of a lower one."""
+    return [_line("CVMFS_WORKSPACE", f"{AREA}/workspace"), _line("CVMFS_CACHE_PRIMARY", "ferret"),
+            _line("CVMFS_CACHE_ferret_TYPE", "tiered"), _line("CVMFS_CACHE_ferret_UPPER", upper),
+            _line("CVMFS_CACHE_ferret_LOWER", lower),
+            _line("CVMFS_CACHE_ferret_LOWER_READONLY", "yes" if lower_readonly else "no")]
+
+
+def _posix(name: str, *, alien: str | None = None, base: str | None = None, quota=None) -> list[str]:
+    """A posix cache instance: an alien folder (unmanaged, no quota), or a managed folder (base)."""
+    if alien:
+        return [_line(f"CVMFS_CACHE_{name}_TYPE", "posix"), _line(f"CVMFS_CACHE_{name}_ALIEN", alien),
+                _line(f"CVMFS_CACHE_{name}_SHARED", "no"), _line(f"CVMFS_CACHE_{name}_QUOTA_LIMIT", "-1")]
+    lines = [_line(f"CVMFS_CACHE_{name}_TYPE", "posix"), _line(f"CVMFS_CACHE_{name}_BASE", base),
+             _line(f"CVMFS_CACHE_{name}_SHARED", "yes")]
+    return lines + ([_line(f"CVMFS_CACHE_{name}_QUOTA_LIMIT", quota)] if quota else [])
 
 
 def local_lines(cfg: dict) -> list[str]:
     """The lines appended to cvmfsexec's dist/etc/cvmfs/default.local, in order (later lines win):
     the pinned server and proxy, the cache mode's lines, then cvmfs.client. ${area} is the mount's
-    work area (the shell fills it in)."""
-    c, a = cfg["cache"], cfg["alien"]
-    lines = [f"# ---- added by Ferret: cvmfs.cache.mode {c['mode']} (see cvmfs_config.py)"]
+    work area, ${dist} the unpacked dist/ and ${sock} the RAM plugin's socket (the shell fills them in)."""
+    c, a, mem = cfg["cache"], cfg["alien"], cfg["cache"].get("memory")
+    lines = [f"# ---- added by Ferret: cvmfs.cache.mode {c['mode']}"
+             + (f", in memory {mem['size']}" if mem else "") + " (see cvmfs_config.py)"]
     if cfg["server_url"]:
         lines.append(_line("CVMFS_SERVER_URL", cfg["server_url"]))
     if cfg["http_proxy"]:
         lines.append(_line("CVMFS_HTTP_PROXY", cfg["http_proxy"]))
-    if c["mode"] in ("node", "task"):
+    if c["mode"] in ("node", "task") and not mem:
         lines.append(_line("CVMFS_CACHE_BASE", f"{AREA}/cache"))
         if c["quota_mb"]:
             lines.append(_line("CVMFS_QUOTA_LIMIT", c["quota_mb"]))
+    elif c["mode"] in ("node", "task") and mem["over_disk"]:   # RAM in front of the mount's disk cache
+        lines += _tiered("ram", "disk", lower_readonly=False) + _ram_lines() \
+            + _posix("disk", base=f"{AREA}/cache", quota=c["quota_mb"])
+    elif c["mode"] in ("node", "task"):                          # RAM only
+        lines += [_line("CVMFS_WORKSPACE", f"{AREA}/workspace"), _line("CVMFS_CACHE_BASE", f"{AREA}/workspace"),
+                  _line("CVMFS_CACHE_PRIMARY", "ram")] + _ram_lines()
+    elif mem:                                                    # RAM in front of the alien cache
+        lines += _tiered("ram", "alien", lower_readonly=not a["write"]) + _ram_lines() + _posix("alien", alien=a["dir"])
     elif not a["write"]:                          # read the alien cache, never write it: tiered
-        lines += [_line("CVMFS_WORKSPACE", f"{AREA}/workspace"), _line("CVMFS_CACHE_PRIMARY", "ferret"),
-                  _line("CVMFS_CACHE_ferret_TYPE", "tiered"), _line("CVMFS_CACHE_ferret_UPPER", "upper"),
-                  _line("CVMFS_CACHE_ferret_LOWER", "alien"), _line("CVMFS_CACHE_ferret_LOWER_READONLY", "yes"),
-                  _line("CVMFS_CACHE_upper_TYPE", "posix"), _line("CVMFS_CACHE_upper_BASE", f"{AREA}/upper"),
-                  _line("CVMFS_CACHE_upper_SHARED", "yes")]
-        if a["upper_quota_mb"]:
-            lines.append(_line("CVMFS_CACHE_upper_QUOTA_LIMIT", a["upper_quota_mb"]))
-        lines += [_line("CVMFS_CACHE_alien_TYPE", "posix"), _line("CVMFS_CACHE_alien_ALIEN", a["dir"]),
-                  _line("CVMFS_CACHE_alien_SHARED", "no"), _line("CVMFS_CACHE_alien_QUOTA_LIMIT", "-1")]
+        lines += _tiered("upper", "alien", lower_readonly=True) \
+            + _posix("upper", base=f"{AREA}/upper", quota=a["upper_quota_mb"]) + _posix("alien", alien=a["dir"])
     elif a["lower_dir"]:                          # write the cache in use, read the lower one
-        lines += [_line("CVMFS_WORKSPACE", f"{AREA}/workspace"), _line("CVMFS_CACHE_PRIMARY", "ferret"),
-                  _line("CVMFS_CACHE_ferret_TYPE", "tiered"), _line("CVMFS_CACHE_ferret_UPPER", "use"),
-                  _line("CVMFS_CACHE_ferret_LOWER", "lower"), _line("CVMFS_CACHE_ferret_LOWER_READONLY", "yes")]
-        for name, path in (("use", a["dir"]), ("lower", a["lower_dir"])):
-            lines += [_line(f"CVMFS_CACHE_{name}_TYPE", "posix"), _line(f"CVMFS_CACHE_{name}_ALIEN", path),
-                      _line(f"CVMFS_CACHE_{name}_SHARED", "no"), _line(f"CVMFS_CACHE_{name}_QUOTA_LIMIT", "-1")]
+        lines += _tiered("use", "lower", lower_readonly=True) \
+            + _posix("use", alien=a["dir"]) + _posix("lower", alien=a["lower_dir"])
     else:                                         # the alien cache, written
         lines += [_line("CVMFS_ALIEN_CACHE", a["dir"]), _line("CVMFS_QUOTA_LIMIT", "-1"),
                   _line("CVMFS_SHARED_CACHE", "no"), _line("CVMFS_WORKSPACE", f"{AREA}/workspace"),
@@ -246,6 +311,13 @@ def describe(cfg: dict, n_task_per_node: int = 1) -> list[str]:
         n = 1 if each == "node" else max(1, n_task_per_node)
         total = f"; up to {n} x {quota} per node" if each == "task" and c["quota_mb"] else ""
         out.append(f"cache: one per {each} in {c['base']}, quota {quota}{total}")
+    if mem := c.get("memory"):
+        per = "task" if c["mode"] == "task" else "node"
+        n = max(1, n_task_per_node) if per == "task" else 1
+        front = ("in front of the alien cache" if c["mode"] == "alien" else
+                 "in front of the disk cache above" if mem["over_disk"] else "instead of a disk cache")
+        out.append(f"memory: {mem['size']}{' MB' if mem['size'].isdigit() else ' of RAM'} per {per} "
+                   f"({n} per node), {front}; counts against the job's memory")
     if cfg["client"]:
         out.append("client: " + ", ".join(f"{k}={v}" for k, v in cfg["client"].items()))
     return out
