@@ -855,10 +855,14 @@ run_in_apptainer() {
     proxy_env "finding apptainer (host modules)"     # cvmfsexec needs them on the host
     if {% if cvmfs_probe %}[ -d {{ cvmfs_probe }} ]{% else %}true{% endif %}; then
         log "node $RANK: $payload in $image on $(hostname)"
+{% if no_cvmfs %}
+        log "node $RANK: no /cvmfs in the image (cvmfs.mount: none)"
+{% else %}
         [ -d /cvmfs ] && add_bind /cvmfs
+{% endif %}
         local inner="$SCRATCH/inner.$RANK.sh"
         container_payload "$inner"
-        record_container apptainer "image=$image" "cvmfs=from the node"
+        record_container apptainer "image=$image" "cvmfs={% if no_cvmfs %}none (cvmfs.mount: none){% else %}from the node{% endif %}"
         apptainer exec --pwd "$JOB_PWD" "${binds[@]}" "$image" "$inner"
         return $?
     fi

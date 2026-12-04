@@ -24,6 +24,7 @@ import sys
 MODES = ("node", "task", "alien")
 BASES = ("job_tmp", "node_local", "lustre")       # or an absolute path
 FERRET_MOUNT = "ferret"                           # cvmfs.mount: Ferret runs cvmfsexec itself
+NO_MOUNT = ("none", False)                       # cvmfs.mount: no /cvmfs in the job's image (null: as before)
 MOUNT_RETRIES = ("login", "clean_proxy", "clean_debug")
 # Old software.<key> -> new cvmfs.<dotted key> (translate_layer)
 OLD_NAMES = {
@@ -122,8 +123,13 @@ def resolve(site: dict) -> dict:
     if retries < 0:
         raise CvmfsSettingError("cvmfs.task_mount_retries is 0 or more")
     http_proxy = _get(site, "http_proxy")
+    # cvmfs.mount: none: the job runs in its image without /cvmfs (e.g. building cvmfsexec itself),
+    # not even the node's; nothing is mounted, so the cvmfsexec in cvmfs.exe isn't used
+    mount = _get(site, "mount")
+    mounting = mount not in NO_MOUNT
     cfg = {
-        "mount": _get(site, "mount"), "exe": _get(site, "exe"), "exe_name": _get(site, "exe_name"),
+        "mount": mount if mounting else None, "exe": _get(site, "exe") if mounting else None,
+        "exe_name": _get(site, "exe_name"), "mounting": mounting,
         "repos": list(_get(site, "repos") or []), "server_url": _get(site, "server_url") or "",
         "http_proxy": (fill_site(str(http_proxy), site) or "") if http_proxy else "",
         "mount_env": {str(k): str(v) for k, v in (_get(site, "mount_env") or {}).items()},
