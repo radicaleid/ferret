@@ -28,4 +28,34 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     for group in COMMAND_GROUPS:
         group.add_parsers(sub)
+    _also_after_the_command(sub)
     return p
+
+
+# Global options that are also taken after the command (`ferret adopt submit --site-set ...`), as
+# people type them there; given there, they go to <dest>_after and main() adds them to the global ones.
+ALSO_AFTER = {"--site-set": dict(action="append", metavar="KEY=VALUE",
+                                 help="the same as the global --site-set (allowed here too)")}
+
+
+def _also_after_the_command(sub: argparse._SubParsersAction) -> None:
+    """Add ALSO_AFTER to every command and subcommand parser (nested groups included)."""
+    for parser in set(sub.choices.values()):
+        for flag, spec in ALSO_AFTER.items():
+            if flag in parser._option_string_actions:          # already there (a parser seen twice)
+                continue
+            dest = flag.lstrip("-").replace("-", "_") + "_after"
+            parser.add_argument(flag, dest=dest, default=argparse.SUPPRESS, **spec)
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                _also_after_the_command(action)
+
+
+def merge_after(args: argparse.Namespace) -> argparse.Namespace:
+    """Global options given after the command join the ones given before it, in typed order."""
+    for flag in ALSO_AFTER:
+        dest = flag.lstrip("-").replace("-", "_")
+        later = getattr(args, dest + "_after", None)
+        if later:
+            setattr(args, dest, list(getattr(args, dest, None) or []) + list(later))
+    return args

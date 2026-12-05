@@ -21,14 +21,14 @@ import sys
 from ..exitcodes import CLI
 from .common import note
 from .config_cmd import prepare_home
-from .parser import build_parser
+from .parser import build_parser, merge_after
 
 EXIT_STALE = CLI.STALE          # kept for callers of 0.4.0 before the split
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(argv)
+    args = merge_after(build_parser().parse_args(argv))   # --site-set is taken after the command too
     args.argv = argv                     # the words as typed: argparse drops a "--" (adopt_cmd.misplaced_options)
     prepare_home(args)
     if args.backend:                     # every module asks ferret.backends, which reads this

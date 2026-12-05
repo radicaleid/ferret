@@ -284,6 +284,14 @@ def test_site_set_changes_a_setting_for_one_command(tmp_path, capsys):
     assert "cvmfs: cache: one per task in job_tmp, quota 8000 MB; up to 4 x 8000 MB per node" in out.out + out.err
     with pytest.raises(SystemExit, match="no such setting"):
         cli.main(["--site", "crux", "--site-set", "cvmfs.cache.mood=task", "adopt", "show", str(wf / "plain.sh")])
+    # also after the command, as typed on Crux (2026-12-05), joined to the ones before it in order
+    assert cli.main(["--site", "crux", "--site-set", "cvmfs.cache.mode=task", "adopt", "show",
+                     "--site-set", "cvmfs.cache.quota_mb=6000", str(wf / "plain.sh")]) == 0
+    assert "site settings for this command: cvmfs.cache.mode=task, cvmfs.cache.quota_mb=6000" in capsys.readouterr().err
+    from ferret.cli.parser import build_parser, merge_after                      # nested commands take it too
+    args = merge_after(build_parser().parse_args(["--site-set", "a.b=1", "cvmfs", "alien", "check",
+                                                  "--site-set", "c.d=2"]))
+    assert args.site_set == ["a.b=1", "c.d=2"]
 
 
 def test_upkeep_works_on_a_named_cache(tmp_path):
