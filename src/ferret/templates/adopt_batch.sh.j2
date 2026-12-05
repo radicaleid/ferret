@@ -620,6 +620,7 @@ area=$1
 shift
 cmd=("$@")
 export FERRET_CVMFS_WORK=$area         # for Ferret's cvmfs_check.sh
+export FERRET_CVMFS_PINNED={{ (server_url or '') | tojson }}   # cvmfs_check.sh: the server each repository should use
 {% if cache.memory and not (cache.mode != 'alien' and cache.memory.over_disk) %}
 export FERRET_CVMFS_CACHE_DIR=""       # the cache is in RAM (the plugin's process): not measured as a folder
 {% elif cache.mode in ('node', 'task') %}
@@ -735,6 +736,10 @@ for repo in sorted(glob.glob(os.path.join(root, "*.*"))):
     if phase == "mount":
         proxy = attr(repo, "proxy") or "DIRECT"
         warn = "  WARNING: no proxy (DIRECT)" if proxy == "DIRECT" else ""
+        pinned = os.environ.get("FERRET_CVMFS_PINNED", "")       # cvmfs.server_url, when set
+        wanted = pinned.replace("@fqrn@", name).replace("@org@", name.split(".")[0]).rstrip("/")
+        if wanted and host.rstrip("/") != wanted:
+            warn += f"  WARNING: not the pinned server {wanted} (cvmfs.server_url)"
         print(f"[ferret batch] cvmfs {name}: {host} via {proxy}{warn}")
     c = {k: attr(repo, k) for k in ("ndownload", "rx", "speed", "hitrate", "nioerr", "timeout", "nclg", "usedfd")}
     print(f"[ferret batch] cvmfs {name} at {phase}: downloads={c['ndownload']} rx_kb={c['rx']} "
@@ -841,6 +846,32 @@ probe_cvmfs_servers() { # can this node reach the CVMFS servers (through the pro
 {% endif %}
 }
 
+check_pinned_server() { # outputs log.cvmfs_server: does the pinned cvmfs.server_url serve each repository?
+{% if server_check %}
+    # the same request a CVMFS client makes first (the repository's manifest), through the CVMFS proxy;
+    # @fqrn@ is the repository's name, @org@ its first part (as in CVMFS_SERVER_URL)
+    command -v curl >/dev/null 2>&1 || { log "cvmfs server check: no curl on $(hostname), skipped"; return 0; }
+    local server={{ server_url | tojson }} proxy={{ (server_proxy or '') | tojson }} repo url answer via bad=0 n=0
+    for repo in {{ cvmfs_repos | join(' ') }}; do
+        url="${server//@fqrn@/$repo}"; url="${url//@org@/${repo%%.*}}/.cvmfspublished"
+        # no proxy (CVMFS's DIRECT): none for curl either, whatever http_proxy the job has
+        if [ -n "$proxy" ]; then via=(-x "$proxy"); else via=(--noproxy '*'); fi
+        answer=$(curl -s -o /dev/null --connect-timeout 5 --max-time 15 -w '%{http_code} %{time_total}' \
+                 "${via[@]}" "$url" 2>/dev/null) || answer="${answer:-000 -}"
+        n=$((n + 1))
+        if [ "${answer%% *}" = 200 ]; then
+            log "cvmfs server check: $repo: HTTP 200 in ${answer#* } s ($url via ${proxy:-DIRECT})"
+        else
+            bad=$((bad + 1))
+            log "WARNING: cvmfs server check: $repo: HTTP ${answer%% *} in ${answer#* } s ($url via ${proxy:-DIRECT}): the pinned server does not serve it"
+        fi
+    done
+    [ "$bad" = 0 ] || log "WARNING: cvmfs server check: the pinned server (cvmfs.server_url) answered $bad of $n repositories with an error: their mounts use another server or fail"
+{% else %}
+    return 0
+{% endif %}
+}
+
 run_in_apptainer() {
     local image="$container" binds=() bound=() b
     case "$image" in
@@ -901,6 +932,7 @@ run_in_apptainer() {
 {% else %}
     container_payload "$inner"
     record_container cvmfsexec "image=$image" "cvmfs=mounted in the image by {{ cvmfsexec_name }} (cache mode {{ cache.mode }})"
+    [ "$RANK" = 0 ] && check_pinned_server       # log.cvmfs_server: once per job, before the first mount
     for how in first{% for r in mount_retries %} {{ r }}{% endfor %}; do
         jobtmp="$CVMFS_JOB_ROOT/$area_kind$RANK-$how"
         rm -rf "$jobtmp"; rm -f "$started"

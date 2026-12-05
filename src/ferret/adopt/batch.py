@@ -98,6 +98,10 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         mount_retries=[r for r in cv["mount_retries"] if r in MOUNT_RETRIES
                        and (debug or r not in DIAGNOSTIC_RETRIES)],
         probe_urls=cv["probe_urls"] if debug else [],
+        # outputs log.cvmfs_server (level full): ask the pinned server (cvmfs.server_url) for each
+        # repository before mounting, through the CVMFS proxy, so the log shows whether it serves them
+        server_check=bool(out.get("log.cvmfs_server")) and bool(cv["server_url"]),
+        server_url=cv["server_url"], server_proxy=cv["http_proxy"],
         mount_debug=debug,
         record_container=bool(out.get("record.container")),
         # several nodes: the IRI starts this script once (batch.script_runs once), so it starts one
