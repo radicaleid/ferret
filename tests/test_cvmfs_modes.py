@@ -141,7 +141,7 @@ def test_memory_settings_and_lines():
     cache["memory"] = {"size": "10%"}
     assert C.resolve(site)["cache"]["memory"] == {"size": "10%", "over_disk": False}
     ram = {"CVMFS_CACHE_ram_TYPE='external'",
-           'CVMFS_CACHE_ram_CMDLINE="${dist_cfg}/usr/libexec/cvmfs/cache/cvmfs_cache_ram,${area_cfg}/cache_ram.conf"',
+           'CVMFS_CACHE_ram_CMDLINE="${area_cfg}/cache_ram.sh,${area_cfg}/cache_ram.conf"',
            'CVMFS_CACHE_ram_LOCATOR="unix=${sock}"'}
     lines = set(C.local_lines(C.resolve(site)))                                 # RAM only
     assert ram | {"CVMFS_CACHE_PRIMARY='ram'", 'CVMFS_WORKSPACE="${area_cfg}/workspace"'} <= lines
@@ -319,12 +319,16 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
     when the job ends; a cvmfsexec without the plugin stops the mount with a message naming the fix."""
     site = crux_site(tmp_path)
     site["cvmfs"]["cache"]["memory"] = {"size": "10%"}
-    res, run_dir = _run(tmp_path, site, '#!/bin/bash\necho "cache=[$FERRET_CVMFS_CACHE_DIR]"\n')
+    # the payload runs the launcher as CVMFS would: the plugin starts (here: prints its usage) with
+    # dist's libraries, and its start is logged in cache_ram.stderr.log
+    res, run_dir = _run(tmp_path, site, '#!/bin/bash\necho "cache=[$FERRET_CVMFS_CACHE_DIR]"\n'
+                        '"$FERRET_CVMFS_WORK/cache_ram.sh"; cat "$FERRET_CVMFS_WORK/cache_ram.stderr.log"\n')
     assert res.returncode == 0, res.stderr
     assert "cache=[]" in res.stdout                                           # in RAM: no folder to measure
+    assert "cvmfs_cache_ram <config file>" in res.stdout and " start: " in res.stdout
     used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
     area = f"{tmp_path}/cache/1234/node0-first"
-    assert f'CVMFS_CACHE_ram_CMDLINE="{area}/.cvmfsexec/dist/usr/libexec/cvmfs/cache/cvmfs_cache_ram,' \
+    assert f'CVMFS_CACHE_ram_CMDLINE="{area}/cache_ram.sh,' \
            f'{area}/cache_ram.conf"' in used and f'CVMFS_CACHE_ram_LOCATOR="unix={area}/ram.sock"' in used
     # a long path: the socket goes to /tmp, and away with the job
     long_base = tmp_path / ("x" * 90)
@@ -344,7 +348,7 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
         assert res.returncode == 0, res.stderr
         used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
         area = f"{var_base}/4242/node0-first"
-        assert f'CVMFS_CACHE_ram_CMDLINE="/.{area}/.cvmfsexec/dist/usr/libexec/cvmfs/cache/cvmfs_cache_ram,' \
+        assert f'CVMFS_CACHE_ram_CMDLINE="/.{area}/cache_ram.sh,' \
                f'/.{area}/cache_ram.conf"' in used and f'CVMFS_WORKSPACE="/.{area}/workspace"' in used
     finally:
         shutil.rmtree(var_base, ignore_errors=True)

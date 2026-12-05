@@ -258,11 +258,14 @@ def _line(key: str, value) -> str:
 def _ram_lines(name: str = "ram") -> list[str]:
     """The in-memory cache instance: CVMFS's cvmfs_cache_ram plugin, started by the first client of the
     mount and stopped by the last; its size and socket are in ${area}/cache_ram.conf (the mount script).
-    It runs with the client's LD_LIBRARY_PATH (mountrepo: dist/usr/lib64), where libcvmfs_cache is."""
+    It is started through ${area}/cache_ram.sh, which sets the libraries (dist/usr/lib64, where
+    libcvmfs_cache is) and keeps its messages in cache_ram.stderr.log."""
     return [_line(f"CVMFS_CACHE_{name}_TYPE", "external"),
             # the plugin in the unpacked dist/ (Crux, 2026-12-05: /var/tmp/... was relocated by mountrepo to
             # <dist>/var/tmp/... and the plugin never started; see AREA)
-            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"{DIST}/{RAM_PLUGIN},{AREA}/cache_ram.conf"),
+            # ... started through the mount script's launcher, cache_ram.sh (the client's libraries, its
+            # messages kept; Crux, 2026-12-05: the plugin ran by hand but CVMFS couldn't connect to it)
+            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"{AREA}/cache_ram.sh,{AREA}/cache_ram.conf"),
             _line(f"CVMFS_CACHE_{name}_LOCATOR", f"unix={SOCK}")]
 
 
