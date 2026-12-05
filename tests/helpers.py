@@ -87,12 +87,13 @@ def record_entries(tgz) -> dict:
 
 
 
-def fake_cvmfsexec(path, mount_fail: str = "", ram_plugin: bool = True) -> None:
+def fake_cvmfsexec(path, mount_fail: str = "", ram_plugin: bool | str = True) -> None:
     """A self-extracting cvmfsexec stand-in laid out like the real one (Crux cvmfsexec_4.51_el9): a
     shell header, then a tar.gz after __TAR_BELOW__ whose cvmfsexec skips the repository names up
     to "--" and runs the command (exits 16, as a failed mount, when the variable named by
     `mount_fail` is set). It writes a CVMFS client log line to .cvmfsexec/log/atlas.cern.ch.log.
-    ram_plugin: dist/ has CVMFS's in-memory cache plugin (an empty executable here)."""
+    ram_plugin: dist/ has CVMFS's in-memory cache plugin (a stand-in printing its usage; "broken": it
+    cannot run, as with a missing library)."""
     import io
     import tarfile
     from pathlib import Path
@@ -118,10 +119,12 @@ def fake_cvmfsexec(path, mount_fail: str = "", ram_plugin: bool = True) -> None:
         f = tarfile.TarInfo("dist/etc/cvmfs/default.local")
         f.size, f.mode = len(local), 0o644
         tar.addfile(f, io.BytesIO(local))
-        if ram_plugin:
+        if ram_plugin:     # True: prints its usage, as the real one does without arguments; "broken": can't run
+            body = (b'#!/bin/sh\necho "$0: error while loading shared libraries: libfoo.so.1" >&2; exit 127\n'
+                    if ram_plugin == "broken" else b'#!/bin/sh\necho "$0 <config file>"; exit 1\n')
             plug = tarfile.TarInfo("dist/usr/libexec/cvmfs/cache/cvmfs_cache_ram")
-            plug.size, plug.mode = 0, 0o755
-            tar.addfile(plug, io.BytesIO(b""))
+            plug.size, plug.mode = len(body), 0o755
+            tar.addfile(plug, io.BytesIO(body))
     header = ('#!/bin/bash\nBASEDIR="$(cd `dirname $0` && pwd)"\nBASE="$BASEDIR/.cvmfsexec"\n'
               'if [ $0 -nt $BASE ]; then\nrm -rf $BASE\nmkdir $BASE\n'
               'TAR_START="`awk \'/^__TAR_BELOW__/ {print NR + 1; exit 0; }\' $0`"\n'
