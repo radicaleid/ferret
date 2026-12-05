@@ -90,6 +90,7 @@ network:
 # Plan and reasons: claude/cvmfs-cache-modes-plan.md (project docs).
 cvmfs:
   mount: ferret                    # or the path of a site script, run as <script> <area> <exe_name> <command>
+                                   # none: no /cvmfs at all (e.g. a job that builds cvmfsexec)
   exe: null                        # your self-extracting cvmfsexec on Eagle: a required setting (below)
   exe_name: cvmfsexec_4.51_el9
   repos: [config-osg.opensciencegrid.org, atlas.cern.ch, atlas-condb.cern.ch, atlas-nightlies.cern.ch,

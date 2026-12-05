@@ -407,6 +407,16 @@ scripts/build_cvmfsexec.sh --dest /lus/eagle/projects/<project>/<path>/image \
 - **How it installs:** under a new name, `cvmfsexec_<version>_el9`, with a `.info` file beside it, through a temporary file and an atomic rename. It never overwrites a file, and works in a temporary folder that is always removed.
 - **Switching** is your step: the script prints the `user/config.yaml` lines.
 
+**As a Ferret job on Crux**, in the el9 image on a compute node (internet through the site's proxy), with no `/cvmfs`: `--site-set cvmfs.mount=none` runs the image without mounting anything, and `--preset none` skips the ATLAS setup that would need it. Ferret sends the script with the job; what follows `--` goes to it.
+
+```bash
+ferret --site crux --site-set cvmfs.mount=none adopt submit --preset none --container el9 \
+    --set resources.walltime=30m scripts/build_cvmfsexec.sh -- \
+    --dest /lus/eagle/projects/<project>/<path>/image --group <unix group> --test-mount
+```
+
+The image needs `git`, `curl`, `rpm2cpio` and `cpio`; the script names the first one missing. `cvmfs.mount: none` works for any job that needs the image but not `/cvmfs` (`null`, as on Perlmutter, still means the node's own `/cvmfs`).
+
 ## Token upkeep with cron
 
 `ferret auth cron` keeps the GlobusIRI tokens fresh without anyone logged in. It ships one runner, `src/ferret/cron/globusiri_cron.sh`, which refreshes the iri, https and e2e tokens and runs a live `globusiri validate`, with a lock, monthly logs and alerts. What differs between hosts comes from a profile in `configs/cron/hosts.yaml` (`improv`, `lxplus`, `default`), chosen from the hostname or with `--profile`:

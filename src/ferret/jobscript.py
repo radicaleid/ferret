@@ -120,7 +120,8 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          job with --output, like tasks.dir (hpcb: inst_ and 3 digits, payload.log); an alien cache
 #          can't overlap cvmfs.cache.lustre_root, and its check names the cause and the setup command
 #   34     cvmfs.cache.memory: each mount's cache in RAM (CVMFS's cvmfs_cache_ram plugin from the
-#          cvmfsexec's dist), alone, over the node/task disk cache, or in front of the alien cache
+#          cvmfsexec's dist), alone, over the node/task disk cache, or in front of the alien cache;
+#          cvmfs.mount: none runs the image without /cvmfs (e.g. the job that builds cvmfsexec)
 JOB_FORMAT = 34
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
