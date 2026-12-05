@@ -712,7 +712,8 @@ TASKMOUNT
 #     attributes "host" and "proxy" cvmfs keeps on its mount point), with a warning when the proxy is
 #     DIRECT (no proxy: Crux nodes cannot reach the servers; job 382168);
 #   after the mount and when the task ends (phase end): what each repository cost so far, from the
-#     same attributes (downloads, kB received, kB/s, cache hit rate, I/O errors, timeouts, catalogs
+#     same attributes (downloads, kB received, kB/s, cache hit rate, I/O errors, the proxy timeout
+#     setting in seconds (user.timeout: a setting, not a count of timeouts), catalogs
 #     loaded, open files), and the size of cvmfsexec's cache. The difference between the two lines is
 #     what the task read over the network: a slow start with many downloads and a low hit rate is the
 #     cold cache, few downloads at a low speed the network (Crux, 2026-12-02: slow job start).
@@ -738,7 +739,7 @@ for repo in sorted(glob.glob(os.path.join(root, "*.*"))):
         print(f"[ferret batch] cvmfs {name}: {host} via {proxy}{warn}")
     c = {k: attr(repo, k) for k in ("ndownload", "rx", "speed", "hitrate", "nioerr", "timeout", "nclg", "usedfd")}
     print(f"[ferret batch] cvmfs {name} at {phase}: downloads={c['ndownload']} rx_kb={c['rx']} "
-          f"speed_kbs={c['speed']} hitrate={c['hitrate']}% io_errors={c['nioerr']} timeouts={c['timeout']} "
+          f"speed_kbs={c['speed']} hitrate={c['hitrate']}% io_errors={c['nioerr']} timeout_s={c['timeout']} "
           f"catalogs={c['nclg']} open_files={c['usedfd']}")
 PY
 # the cache folder the mount lines name (FERRET_CVMFS_CACHE_DIR; empty for the shared alien cache)

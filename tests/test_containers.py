@@ -357,7 +357,7 @@ def test_the_cvmfs_check_names_each_repositorys_server_and_proxy_and_what_it_cos
     assert "cvmfs atlas.cern.ch: http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch via http://140.221.69.93:3128\n" in out
     assert "cvmfs sft.cern.ch: http://s1bnl-cvmfs.openhtc.io/cvmfs/sft.cern.ch via DIRECT  WARNING: no proxy (DIRECT)\n" in out
     assert ("cvmfs atlas.cern.ch at mount: downloads=5210 rx_kb=812345 speed_kbs=2048 hitrate=12.5% io_errors=0 "
-            "timeouts=1 catalogs=42 open_files=17") in out
+            "timeout_s=1 catalogs=42 open_files=17") in out
     assert re.search(r"cvmfs cache at mount: \d+ kB in .*/jobtmp/.cvmfsexec/dist/var/lib/cvmfs \(\w+, \d+ kB free\)", out), out
     out = check("end")                                            # no server lines again, only the cost
     assert " via " not in out and "cvmfs atlas.cern.ch at end: downloads=5210 " in out and "cvmfs cache at end: " in out
