@@ -655,6 +655,12 @@ if [ ! -x "$plugin" ]; then
     echo "[ferret batch] ERROR: this cvmfsexec has no in-memory cache plugin ($plugin is missing): rebuild it with scripts/build_cvmfsexec.sh, or set cvmfs.cache.memory.size: null" >&2
     exit 1
 fi
+# it must run inside this image: with no arguments it prints its usage ("<config file>") and stops;
+# anything else (a missing library, a wrong architecture) would only show as error 9 at the mount
+if ! usage=$("$plugin" 2>&1 </dev/null) && ! printf '%s' "$usage" | grep -q 'config file'; then
+    echo "[ferret batch] ERROR: CVMFS's in-memory cache plugin does not run in this image ($plugin): $(printf '%s' "$usage" | head -n 3 | tr '\n' ' ')" >&2
+    exit 1
+fi
 sock="$area/ram.sock"
 if [ "${#sock}" -gt 100 ]; then
     sock_dir="/tmp/ferret_cvmfs.$(id -u).${FERRET_CVMFS_JOB:-$$}"
@@ -662,6 +668,10 @@ if [ "${#sock}" -gt 100 ]; then
     sock="$sock_dir/$(basename "$area").sock"
 fi
 printf 'CVMFS_CACHE_PLUGIN_LOCATOR=unix=%s\nCVMFS_CACHE_PLUGIN_SIZE=%s\n' "$sock" "{{ cache.memory.size }}" > "$area/cache_ram.conf"
+{% if mount_debug %}
+# log.mount_debug: the plugin's own debug log, kept with the mount's logs (cvmfsexec_logs/) when the mount fails
+echo "CVMFS_CACHE_PLUGIN_DEBUGLOG=$area/cache_ram.log" >> "$area/cache_ram.conf"
+{% endif %}
 {% endif %}
 cat >> "$local_file" <<FERRET_LOCAL
 {% for line in local_lines %}
@@ -905,7 +915,7 @@ run_in_apptainer() {
     # servers from this node, and try again the ways the site profile lists; the script's own
     # failure is never retried.
     # The work areas: <cvmfs.cache.base>/<job number>/{node,alien}<N>-<try> (task<T>-<try> per task).
-    local inner="$SCRATCH/inner.$RANK.sh" started="$SCRATCH/started.$RANK" rc=1 how jobtmp
+    local inner="$SCRATCH/inner.$RANK.sh" started="$SCRATCH/started.$RANK" rc=1 first_try_rc=1 how jobtmp
     local exe area_kind="{{ 'alien' if cache.mode == 'alien' else 'node' }}"
     exe="$(command -v apptainer || command -v singularity)"
     mkdir -p "$CVMFS_JOB_ROOT" || { log "ERROR: cannot create $CVMFS_JOB_ROOT (cvmfs.cache.base)"; return {{ job_exit.no_job_tmp }}; }
@@ -947,6 +957,9 @@ run_in_apptainer() {
 {% endif %}
         log "node $RANK: $payload in $image with cvmfsexec on $(hostname)$([ "$how" = first ] || echo " (again: $how)")"
         local cmd=("$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" "${mount[@]}" "$inner")
+        # the bash -x try runs the mount script itself under bash -x (not `bash -x bash <script>`)
+        local mount_script=("${mount[@]}")
+        [ "${mount[0]}" = bash ] && mount_script=("${mount[@]:1}")
         case "$how" in
             first)       "${cmd[@]}" ;;
             login)       bash -lc "$(printf '%q ' "${cmd[@]}")" ;;
@@ -956,10 +969,11 @@ run_in_apptainer() {
             clean_debug) env -i HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" \
                              http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" \
                              HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
-                             "$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" bash -x "${mount[@]}" \
+                             "$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" bash -x "${mount_script[@]}" \
                              "$inner" 2> "$RUN_DIR/cvmfs_mount_debug.$RANK.log" ;;
         esac
         rc=$?
+        [ "$how" = first ] && first_try_rc=$rc     # the job ends with the first try's code, the real failure
         keep_default_local "$jobtmp" "$RUN_DIR/cvmfsexec_logs/$area_kind$RANK-$how"
         if [ -e "$started" ]; then                       # the script ran: its exit code, no retry
 {% if mount_debug %}
@@ -978,8 +992,8 @@ run_in_apptainer() {
         log "node $RANK: the container did not start the script (exit $rc): /cvmfs did not mount"
         [ "$how" = first ] && probe_cvmfs_servers
     done
-    log "ERROR: /cvmfs could not be mounted ({{ (['first'] + mount_retries) | length }} tries); the script did not run.{% if mount_debug %} cvmfsexec's logs: cvmfsexec_logs/ (in results.tgz){% else %} For cvmfsexec's logs, submit again with --output log.mount_debug=on{% endif %}"
-    return $rc
+    log "ERROR: /cvmfs could not be mounted ({{ (['first'] + mount_retries) | length }} tries, first exit $first_try_rc); the script did not run.{% if mount_debug %} cvmfsexec's logs: cvmfsexec_logs/ (in results.tgz){% else %} For cvmfsexec's logs, submit again with --output log.mount_debug=on{% endif %}"
+    return "$first_try_rc"
 {% endif %}
 {% else %}
     log "ERROR: no /cvmfs on $(hostname) and no cvmfsexec for this site"; return {{ job_exit.no_cvmfs }}

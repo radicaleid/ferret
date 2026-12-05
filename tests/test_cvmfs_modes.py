@@ -333,6 +333,11 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
     used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
     assert f'CVMFS_CACHE_ram_LOCATOR="unix=/tmp/ferret_cvmfs.{os.getuid()}.98765/node0-first.sock"' in used
     assert not os.path.exists(f"/tmp/ferret_cvmfs.{os.getuid()}.98765")
+    # a plugin that can't run in the image (Crux, 2026-12-05: error 9 at every mount) is named before mounting
+    fake_cvmfsexec(site["cvmfs"]["exe"], ram_plugin="broken")
+    res, _ = _run(tmp_path / "4", site)
+    assert res.returncode != 0 and "CVMFS's in-memory cache plugin does not run in this image" in res.stderr
+    assert "error while loading shared libraries: libfoo.so.1" in res.stderr and "payload ran" not in res.stdout
     # no plugin in this cvmfsexec
     fake_cvmfsexec(site["cvmfs"]["exe"], ram_plugin=False)
     res, _ = _run(tmp_path / "3", site)

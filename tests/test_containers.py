@@ -314,7 +314,12 @@ def test_a_failed_mount_is_tried_again_and_its_logs_and_context_come_back(tmp_pa
 def test_mount_retries_stop_at_the_listed_ones_and_never_retry_the_script(tmp_path):
     res, attempts, _ = _run_flaky(tmp_path / "a", fail_times=99)
     assert res.returncode == 16 and attempts == 4                     # first, login, clean_proxy, clean_debug
-    assert "/cvmfs could not be mounted (4 tries); the script did not run" in res.stderr
+    assert "/cvmfs could not be mounted (4 tries, first exit 16); the script did not run" in res.stderr
+    # the bash -x try ran the mount script itself (Crux, 2026-12-05: `bash -x bash <script>` ended 126)
+    debug_log = (tmp_path / "a" / "run0" / "cvmfs_mount_debug.0.log")
+    assert debug_log.exists() and "cannot execute binary file" not in debug_log.read_text()
+    text = batch.render(copy.deepcopy(CRUX), outputs=None)
+    assert 'bash -x "${mount_script[@]}"' in text and '[ "${mount[0]}" = bash ] && mount_script=("${mount[@]:1}")' in text
     # outputs log.mount_debug is full-only: without it the working retries stay (login, clean_proxy), the
     # bash -x try, the logs and the server checks do not, and the error says how to get them
     res, attempts, run_dir = _run_flaky(tmp_path / "b", fail_times=99, outputs=())
