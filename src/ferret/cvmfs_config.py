@@ -253,9 +253,13 @@ def _line(key: str, value) -> str:
 
 def _ram_lines(name: str = "ram") -> list[str]:
     """The in-memory cache instance: CVMFS's cvmfs_cache_ram plugin, started by the first client of the
-    mount and stopped by the last; its size and socket are in ${area}/cache_ram.conf (the mount script)."""
+    mount and stopped by the last; its size and socket are in ${area}/cache_ram.conf (the mount script).
+    The plugin is named by its path inside cvmfsexec's dist/ (the client adds dist/ in front)."""
     return [_line(f"CVMFS_CACHE_{name}_TYPE", "external"),
-            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"{DIST}/{RAM_PLUGIN},{AREA}/cache_ram.conf"),
+            # the plugin's path as inside dist/: cvmfsexec's client puts its dist/ in front of it (Crux,
+            # 2026-12-05: a full path became <dist>/<dist>/usr/libexec/... and the plugin never started);
+            # the config file after the comma is taken as it is
+            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"/{RAM_PLUGIN},{AREA}/cache_ram.conf"),
             _line(f"CVMFS_CACHE_{name}_LOCATOR", f"unix={SOCK}")]
 
 

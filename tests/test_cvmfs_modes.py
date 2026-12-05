@@ -140,7 +140,7 @@ def test_memory_settings_and_lines():
     cache["memory"] = {"size": "10%"}
     assert C.resolve(site)["cache"]["memory"] == {"size": "10%", "over_disk": False}
     ram = {"CVMFS_CACHE_ram_TYPE='external'",
-           'CVMFS_CACHE_ram_CMDLINE="${dist}/usr/libexec/cvmfs/cache/cvmfs_cache_ram,${area}/cache_ram.conf"',
+           'CVMFS_CACHE_ram_CMDLINE="/usr/libexec/cvmfs/cache/cvmfs_cache_ram,${area}/cache_ram.conf"',   # inside dist/
            'CVMFS_CACHE_ram_LOCATOR="unix=${sock}"'}
     lines = set(C.local_lines(C.resolve(site)))                                 # RAM only
     assert ram | {"CVMFS_CACHE_PRIMARY='ram'", 'CVMFS_WORKSPACE="${area}/workspace"'} <= lines
@@ -323,7 +323,7 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
     assert "cache=[]" in res.stdout                                           # in RAM: no folder to measure
     used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
     area = f"{tmp_path}/cache/1234/node0-first"
-    assert f'CVMFS_CACHE_ram_CMDLINE="{area}/.cvmfsexec/dist/usr/libexec/cvmfs/cache/cvmfs_cache_ram,' \
+    assert f'CVMFS_CACHE_ram_CMDLINE="/usr/libexec/cvmfs/cache/cvmfs_cache_ram,' \
            f'{area}/cache_ram.conf"' in used and f'CVMFS_CACHE_ram_LOCATOR="unix={area}/ram.sock"' in used
     # a long path: the socket goes to /tmp, and away with the job
     long_base = tmp_path / ("x" * 90)
