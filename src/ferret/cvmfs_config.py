@@ -175,26 +175,37 @@ def _memory(memory: dict, mode: str, alien: dict) -> dict | None:
     return {"size": text, "over_disk": over_disk}
 
 
-def _inside(path: str, root: str) -> bool:
-    """True when path is root or a folder below it (trailing slashes ignored)."""
-    path, root = os.path.normpath(path), os.path.normpath(root)
-    return path == root or path.startswith(root.rstrip("/") + "/")
+def shared_root(cache: dict) -> str | None:
+    """The folder that holds the work areas of every job (base lustre: lustre_root; base <path>), or
+    None for a per-job folder the scheduler removes (job_tmp, node_local)."""
+    base = cache["base"]
+    if base in ("job_tmp", "node_local"):
+        return None
+    return cache["lustre_root"] if base == "lustre" else base
 
 
 def _check_alien_apart(cfg: dict) -> None:
-    """An alien cache can't share a folder with the jobs' own work areas (cvmfs.cache.lustre_root):
-    those areas are made and swept per job, and an alien cache there would be swept too, or would sweep them."""
-    alien, root = cfg["alien"], cfg["cache"]["lustre_root"]
-    if cfg["cache"]["mode"] != "alien" or not root:
+    """An alien cache must not be swept as old work areas. In a shared work-area root, node 0 of each
+    job removes your own folders named by a job number (all digits) whose job has ended: an alien cache
+    AT the root would lose its 00..99 folders, and one inside such a numbered folder would go entirely.
+    A named folder inside the root (root/cvmfs_alien_test) is never touched; nor is any folder when the
+    work areas are per job (base job_tmp, node_local) or nothing is mounted (cvmfs.mount: none)."""
+    alien, root = cfg["alien"], shared_root(cfg["cache"])
+    if cfg["cache"]["mode"] != "alien" or not root or not cfg["mounting"]:
         return
+    root = os.path.normpath(root)
     for name, path in alien["caches"].items():
-        if name in (alien["use"], alien["lower"]) and (_inside(path, root) or _inside(root, path)):
+        if name not in (alien["use"], alien["lower"]):
+            continue
+        rel = os.path.relpath(os.path.normpath(path), root)
+        first = rel.split(os.sep, 1)[0]
+        if rel == "." or (not rel.startswith("..") and first.isdigit()):
             raise CvmfsSettingError(
-                f"cvmfs.cache.alien.caches.{name} ({path}) overlaps cvmfs.cache.lustre_root ({root}), the "
-                f"folder for the jobs' own work areas; give the alien cache a folder of its own, e.g. "
-                f"{os.path.dirname(os.path.normpath(root))}/cvmfs_alien_{name}, then run "
+                f"cvmfs.cache.alien.caches.{name} ({path}) is {'' if rel == '.' else 'inside a job-number folder of '}"
+                f"the shared work-area root ({root}, cvmfs.cache.base {cfg['cache']['base']}), where each job "
+                f"removes the ended jobs' numbered folders: give the alien cache a named folder, e.g. "
+                f"{root}/cvmfs_alien_{name} or {os.path.dirname(root)}/cvmfs_alien_{name}, then run "
                 f"`ferret cvmfs alien setup --cache {name}`")
-
 
 def _alien(alien: dict, mode: str) -> dict | None:
     """The alien cache settings: the folder in use, the read-only one below it, write, upper quota."""
