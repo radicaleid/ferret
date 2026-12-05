@@ -175,7 +175,7 @@ def test_crux_mounts_cvmfs_with_the_lines_of_mount_cvmfs_sh(tmp_path):
     mount = text[text.index("<<'MOUNT'\n") + 9:text.index("\nMOUNT\n")]
     assert '"$area/cvmfsexec" -v' in mount and 'touch "$area/.cvmfsexec"' in mount        # unpacks itself first
     assert "CVMFS_SERVER_URL='http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@'" in mount     # into default.local
-    assert "CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'" in mount and 'CVMFS_CACHE_BASE="${area}/cache"' in mount
+    assert "CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'" in mount and 'CVMFS_CACHE_BASE="${area_cfg}/cache"' in mount
     assert ('export CVMFS_REPOS="config-osg.opensciencegrid.org atlas.cern.ch atlas-condb.cern.ch '
             'atlas-nightlies.cern.ch sft.cern.ch sft-nightlies.cern.ch unpacked.cern.ch"') in mount
     assert mount.rstrip().endswith('exec "$area/cvmfsexec" $CVMFS_REPOS -- "${cmd[@]}"')
