@@ -657,7 +657,7 @@ lib="$dist/usr/lib64"; [ -e "$dist/usr/lib/libcvmfs_fuse.so" ] && lib="$dist/usr
 # cvmfs.cache.memory: CVMFS's in-memory cache plugin, from this cvmfsexec's own client package. The
 # first repository's client starts it, the last one stops it; its size and socket go in cache_ram.conf.
 # A UNIX socket path is at most ~107 bytes: a long work-area path puts it in /tmp/ferret_cvmfs.<uid>.<job>/
-# instead (the node's leader removes that folder when it exits).
+# instead (the node's leader removes that folder when it exits; Crux's /var/tmp/pbs.<job id>/... is long).
 plugin="$dist/{{ ram_plugin }}"
 if [ ! -x "$plugin" ]; then
     echo "[ferret batch] ERROR: this cvmfsexec has no in-memory cache plugin ($plugin is missing): rebuild it with scripts/build_cvmfsexec.sh, or set cvmfs.cache.memory.size: null" >&2
@@ -669,9 +669,20 @@ if ! usage=$(LD_LIBRARY_PATH="$lib" "$plugin" 2>&1 </dev/null) && ! printf '%s' 
     echo "[ferret batch] ERROR: CVMFS's in-memory cache plugin does not run in this image ($plugin, with the client's libraries in $lib: $(cd "$lib" 2>/dev/null && ls -d libcvmfs_cache* 2>/dev/null | tr '\n' ' ' || echo 'no libcvmfs_cache')): $(printf '%s' "$usage" | head -n 3 | tr '\n' ' ')" >&2
     exit 1
 fi
+# CVMFS starts the plugin through this launcher, which gives it the client's libraries itself (a
+# cache plugin started by the client need not keep its LD_LIBRARY_PATH) and keeps the plugin's
+# messages in cache_ram.stderr.log (with the mount's logs in cvmfsexec_logs/ when the mount fails)
+cat > "$area/cache_ram.sh" <<FERRET_RAM
+#!/bin/sh
+# written by Ferret's mount script: CVMFS's in-memory cache plugin, with this cvmfsexec's libraries
+echo "\$(date -u '+%F %T') start: $plugin \$*" >> "$area/cache_ram.stderr.log"
+LD_LIBRARY_PATH="$lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" exec "$plugin" "\$@" 2>> "$area/cache_ram.stderr.log"
+FERRET_RAM
+chmod 755 "$area/cache_ram.sh"
 sock="$area/ram.sock"
 if [ "${#sock}" -gt 100 ]; then
-    sock_dir="/tmp/ferret_cvmfs.$(id -u).${FERRET_CVMFS_JOB:-$$}"
+    # <job> from the area's path (<root>/<job>/<area>), as the node's leader names it for its clean-up
+    sock_dir="/tmp/ferret_cvmfs.$(id -u).$(basename "$(dirname "$area")")"
     mkdir -p "$sock_dir" && chmod 700 "$sock_dir" || { echo "[ferret batch] cannot create $sock_dir (cvmfs.cache.memory)" >&2; exit 1; }
     sock="$sock_dir/$(basename "$area").sock"
 fi
