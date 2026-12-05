@@ -67,12 +67,14 @@ def test_settings_are_checked_and_name_the_key():
             "lower needs write: true"),
            ({"cache": {"mode": "alien", "alien": {"caches": {"a": "rel"}, "use": "a"}}}, "must be an absolute path"),
            ({"task_mount_retries": -1}, "0 or more"),
-           # the alien cache can't be the jobs' work-area root (a trailing slash doesn't hide it), nor inside it
-           ({"cache": {"mode": "alien", "lustre_root": "/lus/w/cvmfsexec_cache",
+           # in a shared work-area root (base lustre or a path), the alien cache can't be the root itself
+           # (a trailing slash doesn't hide it) nor inside a job-number folder, which the sweep removes
+           ({"cache": {"mode": "alien", "base": "lustre", "lustre_root": "/lus/w/cvmfsexec_cache",
                        "alien": {"caches": {"t": "/lus/w/cvmfsexec_cache/"}, "use": "t"}}},
-            r"overlaps cvmfs.cache.lustre_root .* /lus/w/cvmfs_alien_t, then run `ferret cvmfs alien setup --cache t`"),
-           ({"cache": {"mode": "alien", "lustre_root": "/lus/w/cvmfsexec_cache",
-                       "alien": {"caches": {"t": "/lus/w/cvmfsexec_cache/a"}, "use": "t"}}}, "overlaps")]
+            r"is the shared work-area root .* /lus/w/cvmfsexec_cache/cvmfs_alien_t or /lus/w/cvmfs_alien_t, "
+            r"then run `ferret cvmfs alien setup --cache t`"),
+           ({"cache": {"mode": "alien", "base": "/lus/w/areas",
+                       "alien": {"caches": {"t": "/lus/w/areas/12345/a"}, "use": "t"}}}, "inside a job-number folder")]
     for change, msg in bad:
         s = copy.deepcopy(site)
         for k, v in change.items():
@@ -80,9 +82,19 @@ def test_settings_are_checked_and_name_the_key():
         with pytest.raises(C.CvmfsSettingError, match=msg):
             C.resolve(s)
     ok = copy.deepcopy(site)                                       # a folder beside the root is fine
-    ok["cvmfs"]["cache"].update(mode="alien", lustre_root="/lus/w/cvmfsexec_cache",
+    ok["cvmfs"]["cache"].update(mode="alien", base="lustre", lustre_root="/lus/w/cvmfsexec_cache",
                                 alien={"caches": {"t": "/lus/w/cvmfs_alien_t/"}, "use": "t"})
     assert C.resolve(ok)["alien"]["dir"] == "/lus/w/cvmfs_alien_t"
+    # ... and so is a named folder inside the root (the sweep takes only numbered ones), or any folder
+    # when the work areas are per job (job_tmp) or nothing is mounted
+    ok["cvmfs"]["cache"]["alien"]["caches"]["t"] = "/lus/w/cvmfsexec_cache/cvmfs_alien_t"
+    assert C.resolve(ok)["alien"]["dir"].startswith("/lus/w/cvmfsexec_cache/")
+    ok["cvmfs"]["cache"]["alien"]["caches"]["t"] = "/lus/w/cvmfsexec_cache"
+    ok["cvmfs"]["cache"]["base"] = "job_tmp"
+    assert C.resolve(ok)["alien"]["dir"] == "/lus/w/cvmfsexec_cache"
+    ok["cvmfs"]["cache"]["base"] = "lustre"
+    ok["cvmfs"]["mount"] = "none"
+    assert not C.resolve(ok)["mounting"]
 
 
 def test_the_default_local_lines_for_each_mode():
