@@ -644,7 +644,15 @@ fi
 local_file="$area/.cvmfsexec/dist/etc/cvmfs/default.local"
 [ -f "$local_file" ] || { echo "[ferret batch] no $local_file after cvmfsexec unpacked itself" >&2; exit 1; }
 mkdir -p "$area/cache" "$area/workspace" "$area/upper"
-dist="$area/.cvmfsexec/dist"           # ${dist} in Ferret's lines
+dist="$area/.cvmfsexec/dist"
+# ${area_cfg} and ${dist_cfg} in Ferret's lines: mountrepo puts its dist/ in front of a config value
+# starting with /var, /etc or /cvmfs ("relocate"), which would move a job_tmp work area
+# (/var/tmp/pbs.<job>) into dist/; /./var/... is the same folder and is left as it is
+area_cfg=$area
+case "$area" in /var/*|/etc/*|/cvmfs/*) area_cfg="/.$area" ;; esac
+dist_cfg="$area_cfg/.cvmfsexec/dist"
+# the client's libraries, as mountrepo gives them to cvmfs2 (and so to a cache plugin it starts)
+lib="$dist/usr/lib64"; [ -e "$dist/usr/lib/libcvmfs_fuse.so" ] && lib="$dist/usr/lib"
 {% if cache.memory %}
 # cvmfs.cache.memory: CVMFS's in-memory cache plugin, from this cvmfsexec's own client package. The
 # first repository's client starts it, the last one stops it; its size and socket go in cache_ram.conf.
@@ -657,8 +665,8 @@ if [ ! -x "$plugin" ]; then
 fi
 # it must run inside this image: with no arguments it prints its usage ("<config file>") and stops;
 # anything else (a missing library, a wrong architecture) would only show as error 9 at the mount
-if ! usage=$("$plugin" 2>&1 </dev/null) && ! printf '%s' "$usage" | grep -q 'config file'; then
-    echo "[ferret batch] ERROR: CVMFS's in-memory cache plugin does not run in this image ($plugin): $(printf '%s' "$usage" | head -n 3 | tr '\n' ' ')" >&2
+if ! usage=$(LD_LIBRARY_PATH="$lib" "$plugin" 2>&1 </dev/null) && ! printf '%s' "$usage" | grep -q 'config file'; then
+    echo "[ferret batch] ERROR: CVMFS's in-memory cache plugin does not run in this image ($plugin, with the client's libraries in $lib: $(cd "$lib" 2>/dev/null && ls -d libcvmfs_cache* 2>/dev/null | tr '\n' ' ' || echo 'no libcvmfs_cache')): $(printf '%s' "$usage" | head -n 3 | tr '\n' ' ')" >&2
     exit 1
 fi
 sock="$area/ram.sock"
