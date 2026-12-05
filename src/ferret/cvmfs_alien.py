@@ -261,16 +261,27 @@ def to_markdown(r: dict) -> str:
                      f"(setgid {r.get('setgid')}, group-writable {r.get('group_writable')}); "
                      f"layout {r.get('layout_hex_dirs')}, txn {r.get('layout_txn')}; write test {r.get('write', 'skipped')}; "
                      f"access times recorded: {r.get('atime_updates', '?')}")
-        lines.append(f"- leftovers: txn {r.get('txn_files', '?')} files (oldest {r.get('txn_oldest_min') or '-'} min), "
+        oldest = f" (oldest {r['txn_oldest_min']} min)" if r.get("txn_oldest_min") else ""
+        lines.append(f"- leftovers: txn {r.get('txn_files', '?')} files{oldest}, "
                      f"quarantaine {r.get('quarantaine_files', '?')}")
         lines.append(f"- file system {r.get('fs_type')}: {gb(r.get('fs_avail_kb'))} free of {gb(r.get('fs_size_kb'))}")
     if "objects" in r:
         lines.append(f"- objects: {r['objects']} ({r.get('objects_bytes', 0) / 1e9:.1f} GB), "
                      f"{r.get('objects_not_mine', 0)} added by others")
+        # the age buckets don't overlap: under 1 day, 1-7 days, 7-30, 30-90, older
+        labels = (("1d", "<1d"), ("7d", "1-7d"), ("30d", "7-30d"), ("90d", "30-90d"), ("older", ">90d"))
+        for what, key in (("last used", "used"), ("cached", "cached")):
+            ages = [f"{label} {r[f'objects_{key}_within_{k}']}" for k, label in labels
+                    if f"objects_{key}_within_{k}" in r]
+            if ages:
+                lines.append(f"- {what}: " + ", ".join(ages))
     if "clean_total_files" in r:
-        lines.append(f"- clean ({r.get('clean_apply')}): {r['clean_total_files']} files, "
-                     f"{r.get('clean_total_bytes', 0) / 1e6:.1f} MB (txn/quarantaine older than "
-                     f"{r.get('clean_txn_age_min')} min: {r.get('clean_txn_files')}; objects by {r.get('clean_age_by')} "
-                     f"older than {r.get('clean_max_age_days')} days: {r.get('clean_objects_files', 0)})")
+        applied = str(r.get("clean_apply", "")).startswith("yes")
+        days = r.get("clean_max_age_days")
+        objects = (f"objects not {'used' if r.get('clean_age_by') == 'atime' else 'cached'} for {days} days: "
+                   f"{r.get('clean_objects_files', 0)}" if days not in (None, "", "off") else "objects: age clean off")
+        lines.append(f"- {'removed' if applied else 'would remove (list only; --apply removes)'}: "
+                     f"{r['clean_total_files']} files, {r.get('clean_total_bytes', 0) / 1e6:.1f} MB "
+                     f"(txn/quarantaine older than {r.get('clean_txn_age_min')} min: {r.get('clean_txn_files')}; {objects})")
     lines += ["", "| key | value |", "|---|---|", *(f"| {k} | {v} |" for k, v in r.items())]
     return "\n".join(lines) + "\n"
