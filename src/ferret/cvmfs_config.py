@@ -36,8 +36,12 @@ OLD_NAMES = {
 # CVMFS parameters Ferret writes itself for the cache modes, or cvmfsexec writes: not in cvmfs.client
 MANAGED = re.compile(r"^CVMFS_(CACHE_\w+|ALIEN_CACHE|QUOTA_LIMIT|SHARED_CACHE|WORKSPACE|MOUNT_DIR|USYSLOG)$")
 CLIENT_KEY = re.compile(r"^CVMFS_[A-Z0-9_]+$")
-AREA = "${area}"                                  # in default.local lines: the mount's work area
-DIST = "${dist}"                                  # ... the unpacked cvmfsexec's dist/ folder
+# In default.local lines, the mount's work area and the unpacked cvmfsexec's dist/ folder, as the
+# mount script writes them: cvmfsexec's mountrepo puts $DIST in front of every config value that
+# starts with /var, /etc or /cvmfs (its `relocate`), and job_tmp is /var/tmp/pbs.<job> on Crux. The
+# script spells such a path /./var/... (the same folder), which mountrepo leaves alone.
+AREA = "${area_cfg}"
+DIST = "${dist_cfg}"
 SOCK = "${sock}"                                  # ... the in-memory cache plugin's socket
 SHELL_VARS = (AREA, DIST, SOCK)                   # filled in by the mount script, not escaped
 RAM_PLUGIN = "usr/libexec/cvmfs/cache/cvmfs_cache_ram"   # in cvmfsexec's dist/ (the CVMFS client package)
@@ -254,12 +258,11 @@ def _line(key: str, value) -> str:
 def _ram_lines(name: str = "ram") -> list[str]:
     """The in-memory cache instance: CVMFS's cvmfs_cache_ram plugin, started by the first client of the
     mount and stopped by the last; its size and socket are in ${area}/cache_ram.conf (the mount script).
-    The plugin is named by its path inside cvmfsexec's dist/ (the client adds dist/ in front)."""
+    It runs with the client's LD_LIBRARY_PATH (mountrepo: dist/usr/lib64), where libcvmfs_cache is."""
     return [_line(f"CVMFS_CACHE_{name}_TYPE", "external"),
-            # the plugin's path as inside dist/: cvmfsexec's client puts its dist/ in front of it (Crux,
-            # 2026-12-05: a full path became <dist>/<dist>/usr/libexec/... and the plugin never started);
-            # the config file after the comma is taken as it is
-            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"/{RAM_PLUGIN},{AREA}/cache_ram.conf"),
+            # the plugin in the unpacked dist/ (Crux, 2026-12-05: /var/tmp/... was relocated by mountrepo to
+            # <dist>/var/tmp/... and the plugin never started; see AREA)
+            _line(f"CVMFS_CACHE_{name}_CMDLINE", f"{DIST}/{RAM_PLUGIN},{AREA}/cache_ram.conf"),
             _line(f"CVMFS_CACHE_{name}_LOCATOR", f"unix={SOCK}")]
 
 
