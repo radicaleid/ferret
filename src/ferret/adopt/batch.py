@@ -92,6 +92,7 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         cvmfs_repos=cv["repos"], mount_env=cv["mount_env"],
         cache=cv["cache"], alien=cv["alien"], local_lines=C.local_lines(cv),
         task_mount_retries=cv["task_mount_retries"],
+        mount_timeout_s=cv["mount_timeout_s"],           # a mount try that hasn't started the script is stopped
         ram_plugin=C.RAM_PLUGIN,                        # cvmfs.cache.memory: the plugin in cvmfsexec's dist/
         # after a failed cvmfsexec mount: how to try again, and the CVMFS servers to check from the node
         # (the diagnostic ones only with log.mount_debug: the bash -x try, logs, server checks)

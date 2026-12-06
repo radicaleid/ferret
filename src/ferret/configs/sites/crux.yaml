@@ -102,6 +102,8 @@ cvmfs:
   # environment + proxies, clean_debug = clean_proxy traced into cvmfs_mount_debug.<rank>.log; after
   # the first failure the job checks probe_urls through the proxy (log.mount_debug).
   mount_retries: [login, clean_proxy, clean_debug]
+  mount_timeout_s: 600             # a mount try that hasn't started the script by then is stopped
+                                   # (and the next one tried); 0: no limit
   task_mount_retries: 0            # cache mode task: retry a task's own mount inside the container
   probe: /cvmfs/atlas.cern.ch/repo   # if present on the host, skip cvmfsexec (still enter el9)
   probe_urls:                      # checked from each node after a failed mount (through the proxy)

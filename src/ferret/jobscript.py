@@ -124,7 +124,10 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          cvmfs.mount: none runs the image without /cvmfs (e.g. the job that builds cvmfsexec)
 #   35     log.cvmfs_server: the pinned cvmfs.server_url asked for each repository before the mount;
 #          a WARNING at mount when a repository uses another server
-JOB_FORMAT = 35
+#   36     the RAM cache's socket always in /tmp (a work-area socket under /var was rewritten by
+#          mountrepo for the client only); cvmfs.mount_timeout_s stops a mount try that hasn't started
+#          the script (exit 88); no more mount tries once the node is told to stop
+JOB_FORMAT = 36
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.
