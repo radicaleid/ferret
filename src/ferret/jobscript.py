@@ -127,7 +127,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #   36     the RAM cache's socket always in /tmp (a work-area socket under /var was rewritten by
 #          mountrepo for the client only); cvmfs.mount_timeout_s stops a mount try that hasn't started
 #          the script (exit 88); no more mount tries once the node is told to stop
-JOB_FORMAT = 36
+#   37     after --setup, the proxy variables are the site's again but FRONTIER_SERVER is the setup's
+#          (asetup builds on it): said when changed, WARNING when it dropped one of the job's proxyurls
+JOB_FORMAT = 37
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.

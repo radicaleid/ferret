@@ -80,7 +80,8 @@ network:
   # inside the container (each task, and again after the --setup lines, before the script).
   proxy_vars: [HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, ftp_proxy]
   # Frontier via the ALCF proxy, as in test_submitter wrapper-wrapper-3.sh (ALCF branch)
-  frontier_server: "(serverurl=http://v4fa.cern.ch/atlr)(serverurl=http://v4fb.cern.ch/atlr)(proxyurl=http://proxy.alcf.anl.gov:3128)"
+  # (preferipfamily=4): the Frontier client connects over IPv4 first (the ALCF proxy is reached over IPv4)
+  frontier_server: "(serverurl=http://v4fa.cern.ch/atlr)(serverurl=http://v4fb.cern.ch/atlr)(proxyurl=http://proxy.alcf.anl.gov:3128)(preferipfamily=4)"
 
 # ---- CVMFS ----------------------------------------------------------------------------------------
 # No /cvmfs on Crux nodes: each job mounts it inside the el9 image with cvmfsexec. Ferret copies the

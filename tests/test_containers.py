@@ -243,7 +243,9 @@ def test_the_proxy_and_frontier_are_set_again_wherever_they_get_lost(tmp_path):
     """Crux 2026-12-01 (job 382168): http_proxy/https_proxy were gone when cvmfsexec started (dropped by
     the host modules loaded to find apptainer); cvmfs went DIRECT and the first mount failed. The batch
     script sets them again after finding apptainer, for every task inside the container, and after the
-    --setup lines (a setup that unsets or changes them, or FRONTIER_SERVER, is put right and said)."""
+    --setup lines (a setup that unsets or changes them is put right and said). FRONTIER_SERVER is the
+    job's before the setup, and the setup's after it (asetup builds on it; job format 37): said, and a
+    WARNING when the setup dropped one of the job's proxyurls."""
     site = crux_site(tmp_path, 'echo "${http_proxy:-unset}" > "$PROXY_AT_MOUNT"\n' + RUN_AFTER_IMAGE_BODY,
                      by_module=True)
     alrb = tmp_path / "alrb"
@@ -263,9 +265,22 @@ def test_the_proxy_and_frontier_are_set_again_wherever_they_get_lost(tmp_path):
     log = (run_dir / "task_0" / "script.log").read_text()       # the task's own log
     for v in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ftp_proxy"):
         assert f"{v}={proxy}" in log
-    assert f"FRONTIER_SERVER={frontier}" in log
     assert f"http_proxy=unset after the setup; set again to {proxy}" in log
-    assert "FRONTIER_SERVER=(serverurl=http://elsewhere) after the setup" in log
+    # the setup's FRONTIER_SERVER is what the script sees; it dropped the site's proxy: warned
+    assert "FRONTIER_SERVER=(serverurl=http://elsewhere)\n" in log
+    assert f"FRONTIER_SERVER=(serverurl=http://elsewhere) after the setup (kept; the job started with {frontier})" in log
+    assert "WARNING: the setup dropped (proxyurl=http://proxy.alcf.anl.gov:3128) from FRONTIER_SERVER" in log
+    # a setup that adds to it (as asetup does): kept, no warning
+    (alrb / "user" / "atlasLocalSetup.sh").write_text(
+        'export FRONTIER_SERVER="${FRONTIER_SERVER}(proxyurl=http://v4f.hl-lhc.net:6082)"\n')
+    res, run_dir, _ = _run(tmp_path / "add", site, '#!/bin/bash\necho "FRONTIER_SERVER=$FRONTIER_SERVER"\n',
+                           presets=["atlas"], container=adopt.Container(IMAGE, setup=["setupATLAS"]),
+                           env={"ATLAS_LOCAL_ROOT_BASE": str(alrb), "PBS_JOBID": "5.crux", "BASH_FUNC_module%%": module,
+                                "PROXY_AT_MOUNT": str(tmp_path / "proxy_at_mount")})
+    assert res.returncode == 0, res.stderr
+    log = (run_dir / "task_0" / "script.log").read_text()
+    assert f"FRONTIER_SERVER={frontier}(proxyurl=http://v4f.hl-lhc.net:6082)\n" in log
+    assert "WARNING: the setup dropped" not in log and "(preferipfamily=4)" in frontier
 
 
 RUN_AFTER_IMAGE_BODY = f'while [ "$1" != {IMAGE} ]; do shift; done; shift\nFERRET_INSIDE=el9 exec "$@"\n'
