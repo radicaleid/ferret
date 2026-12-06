@@ -276,10 +276,15 @@ fi
 RUN=(env ${LOGIN_ENV:+BASH_ENV="$LOGIN_ENV"} "${SCRIPT[@]}")
 
 # ---- the site's network inside the container ----------------------------------------------------
-# Sourced by every task before it starts and again after the --setup lines, right before the
-# script: the proxy variables (site profile network.proxy_vars) and the Frontier servers the job
-# started with (FRONTIER_SERVER; the atlas preset takes it from network.frontier_server), in case a
-# setup (an ATLAS release setup, say) changed them. Each change is said in the task's log.
+# Sourced by every task before it starts, and again after the --setup lines, right before the script.
+#   proxy variables (site profile network.proxy_vars): always the site's, in case a setup (an ATLAS
+#     release setup, say) unset or changed them; the nodes reach the internet only through it.
+#   FRONTIER_SERVER (the atlas preset takes it from network.frontier_server): set before the setup
+#     only. asetup builds on the value it finds, adding the release's own servers and proxies, so
+#     after the setup its value is kept (said when it changed), with a WARNING when it dropped a
+#     proxyurl the job started with (Crux, 2026-12-06: putting the job's value back after the
+#     setup removed asetup's additions, and differed from scripts that run asetup themselves).
+# Each change is said in the task's log.
 NETWORK_FILE="$SCRATCH/network.$RANK.sh"
 {
     echo "# written by $0: the site's network, for inside the container"
@@ -291,8 +296,21 @@ NETWORK_FILE="$SCRATCH/network.$RANK.sh"
 {% endif %}
     if [ -n "${FRONTIER_SERVER:-}" ]; then
         printf 'frontier=%q\n' "$FRONTIER_SERVER"
-        echo '[ "${FRONTIER_SERVER:-}" = "$frontier" ] || { [ -n "${FERRET_NETWORK_SAY:-}" ] && echo "[ferret batch] FRONTIER_SERVER=${FRONTIER_SERVER:-unset} $FERRET_NETWORK_SAY; set again to $frontier" >&2; }'
-        echo 'export FRONTIER_SERVER="$frontier"; unset frontier'
+        cat <<'FERRET_FRONTIER'
+if [ -n "${FERRET_NETWORK_AFTER_SETUP:-}" ]; then        # after the setup: its value is kept
+    if [ "${FRONTIER_SERVER:-}" != "$frontier" ]; then
+        echo "[ferret batch] FRONTIER_SERVER=${FRONTIER_SERVER:-unset} after the setup (kept; the job started with $frontier)" >&2
+        for p in $(printf '%s' "$frontier" | grep -o '(proxyurl=[^)]*)'); do
+            case "${FRONTIER_SERVER:-}" in *"$p"*) ;; *) echo "[ferret batch] WARNING: the setup dropped $p from FRONTIER_SERVER; Frontier may not reach its servers from this node" >&2 ;; esac
+        done
+        unset p
+    fi
+else                                                      # before the setup: the job's value
+    [ "${FRONTIER_SERVER:-}" = "$frontier" ] || { [ -n "${FERRET_NETWORK_SAY:-}" ] && echo "[ferret batch] FRONTIER_SERVER=${FRONTIER_SERVER:-unset} $FERRET_NETWORK_SAY; set again to $frontier" >&2; }
+    export FRONTIER_SERVER="$frontier"
+fi
+unset frontier
+FERRET_FRONTIER
     fi
 } > "$NETWORK_FILE"
 {% if proxy %}
@@ -316,8 +334,9 @@ if [ -n "${FERRET_SETUP:-}" ]; then
             printf '%s\n' "$line"
             printf 'rc=$?; [ $rc = 0 ] || { echo "[ferret batch] setup command failed (exit $rc): "%q >&2; exit {{ job_exit.setup_failed }}; }\n' "$line"
         done <<< "$FERRET_SETUP"
-        # the setup may have changed the proxy or Frontier settings: the site's again, said if so
-        printf 'FERRET_NETWORK_SAY="after the setup" . %q; unset FERRET_NETWORK_SAY\n' "$NETWORK_FILE"
+        # the setup may have changed the proxy settings: the site's again, said if so; its
+        # FRONTIER_SERVER is kept (said if changed, warned if it dropped one of the job's proxies)
+        printf 'FERRET_NETWORK_SAY="after the setup" FERRET_NETWORK_AFTER_SETUP=1 . %q; unset FERRET_NETWORK_SAY FERRET_NETWORK_AFTER_SETUP\n' "$NETWORK_FILE"
         printf 'exec'; printf ' %q' "${SCRIPT[@]}"; echo     # BASH_ENV is set for this shell and the script
     } > "$setup_file"
     log "setup before the script: $(grep -v -e '^#' -e '^shopt' -e '^rc=' -e '^exec' -e '^FERRET_NETWORK_SAY=' "$setup_file" | paste -sd ';' -)"
