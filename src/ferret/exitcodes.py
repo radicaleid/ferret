@@ -4,7 +4,7 @@ Two families, kept apart so a number always means one thing:
 
   CLI   what `ferret ...` returns on the submit host (0-7)
   JOB   what Ferret's job scripts return on the facility when Ferret itself stops the job before or
-        around your script (91-99). Your script's own exit code passes through unchanged, so these
+        around your script (88-99). Your script's own exit code passes through unchanged, so these
         are chosen above the range scripts usually use. The templates get them as `job_exit.<name>`
         (templating.env), so the numbers are written only here.
 """
@@ -26,6 +26,7 @@ class CLI(IntEnum):
 
 class JOB(IntEnum):
     """Job-script exit codes (adopt_batch.sh.j2)."""
+    CVMFS_MOUNT_TIMEOUT = 88  # /cvmfs had not started the script after cvmfs.mount_timeout_s (job format 36)
     NO_ALIEN_CACHE = 89       # the alien cache (cvmfs.cache.alien) is missing or not usable (job format 32)
     CVMFS_NOT_MOUNTED = 90    # cache mode task: a task's own /cvmfs did not mount (job format 32)
     NO_CVMFS = 91             # no /cvmfs on the node (and no cvmfsexec), or a path a preset needs is missing

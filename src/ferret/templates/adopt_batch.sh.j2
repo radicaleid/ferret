@@ -129,7 +129,7 @@ fi
 export FERRET_NODE
 # A walltime signal goes to every process of the job: the tasks end with it and note their codes.
 # The leader stays to note the codes of tasks that never started, and to end as it should.
-trap 'log "told to stop (SIGTERM); the tasks are told too"' TERM
+trap 'STOP_REQUESTED=1; log "told to stop (SIGTERM); the tasks are told too"' TERM
 FIRST_TASK=$(( FERRET_NODE * FERRET_N_TASK_PER_NODE ))
 LAST_TASK=$(( FIRST_TASK + FERRET_N_TASK_PER_NODE - 1 ))
 {% if record_nodes %}
@@ -656,8 +656,6 @@ lib="$dist/usr/lib64"; [ -e "$dist/usr/lib/libcvmfs_fuse.so" ] && lib="$dist/usr
 {% if cache.memory %}
 # cvmfs.cache.memory: CVMFS's in-memory cache plugin, from this cvmfsexec's own client package. The
 # first repository's client starts it, the last one stops it; its size and socket go in cache_ram.conf.
-# A UNIX socket path is at most ~107 bytes: a long work-area path puts it in /tmp/ferret_cvmfs.<uid>.<job>/
-# instead (the node's leader removes that folder when it exits; Crux's /var/tmp/pbs.<job id>/... is long).
 plugin="$dist/{{ ram_plugin }}"
 if [ ! -x "$plugin" ]; then
     echo "[ferret batch] ERROR: this cvmfsexec has no in-memory cache plugin ($plugin is missing): rebuild it with scripts/build_cvmfsexec.sh, or set cvmfs.cache.memory.size: null" >&2
@@ -679,13 +677,14 @@ echo "\$(date -u '+%F %T') start: $plugin \$*" >> "$area/cache_ram.stderr.log"
 LD_LIBRARY_PATH="$lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" exec "$plugin" "\$@" 2>> "$area/cache_ram.stderr.log"
 FERRET_RAM
 chmod 755 "$area/cache_ram.sh"
-sock="$area/ram.sock"
-if [ "${#sock}" -gt 100 ]; then
-    # <job> from the area's path (<root>/<job>/<area>), as the node's leader names it for its clean-up
-    sock_dir="/tmp/ferret_cvmfs.$(id -u).$(basename "$(dirname "$area")")"
-    mkdir -p "$sock_dir" && chmod 700 "$sock_dir" || { echo "[ferret batch] cannot create $sock_dir (cvmfs.cache.memory)" >&2; exit 1; }
-    sock="$sock_dir/$(basename "$area").sock"
-fi
+# The socket is always in /tmp/ferret_cvmfs.<uid>.<job>/ (<job> from the area's path, <root>/<job>/<area>,
+# as the node's leader names it for its clean-up): short enough for a UNIX socket (~107 bytes), and
+# never rewritten by mountrepo, which turns a config value starting with /var into <dist>/var (Crux,
+# 2026-12-05: a work-area socket of exactly 100 bytes was rewritten for the client but not for the
+# plugin, and the mount waited for it until the walltime)
+sock_dir="/tmp/ferret_cvmfs.$(id -u).$(basename "$(dirname "$area")")"
+mkdir -p "$sock_dir" && chmod 700 "$sock_dir" || { echo "[ferret batch] cannot create $sock_dir (cvmfs.cache.memory)" >&2; exit 1; }
+sock="$sock_dir/$(basename "$area").sock"
 printf 'CVMFS_CACHE_PLUGIN_LOCATOR=unix=%s\nCVMFS_CACHE_PLUGIN_SIZE=%s\n' "$sock" "{{ cache.memory.size }}" > "$area/cache_ram.conf"
 {% if mount_debug %}
 # log.mount_debug: the plugin's own debug log, kept with the mount's logs (cvmfsexec_logs/) when the mount fails
@@ -876,6 +875,12 @@ probe_cvmfs_servers() { # can this node reach the CVMFS servers (through the pro
 {% endif %}
 }
 
+kill_tree() {           # <signal> <pid>: the process and everything it started (children first)
+    local child
+    for child in $(ps -o pid= --ppid "$2" 2>/dev/null); do kill_tree "$1" "$child"; done
+    kill -"$1" "$2" 2>/dev/null || true
+}
+
 check_pinned_server() { # outputs log.cvmfs_server: does the pinned cvmfs.server_url serve each repository?
 {% if server_check %}
     # the same request a CVMFS client makes first (the repository's manifest), through the CVMFS proxy;
@@ -979,6 +984,7 @@ run_in_apptainer() {
         # the bash -x try runs the mount script itself under bash -x (not `bash -x bash <script>`)
         local mount_script=("${mount[@]}")
         [ "${mount[0]}" = bash ] && mount_script=("${mount[@]:1}")
+        mount_try() {   # this try's command (in the background, so the watchdog below can stop it)
         case "$how" in
             first)       "${cmd[@]}" ;;
             login)       bash -lc "$(printf '%q ' "${cmd[@]}")" ;;
@@ -991,7 +997,25 @@ run_in_apptainer() {
                              "$exe" exec --pwd "$JOB_PWD" "${binds[@]}" "$image" bash -x "${mount_script[@]}" \
                              "$inner" 2> "$RUN_DIR/cvmfs_mount_debug.$RANK.log" ;;
         esac
-        rc=$?
+        }
+        mount_try &
+        local try_pid=$! waited=0 timed_out=
+        # cvmfs.mount_timeout_s: a try that hasn't started the script by then is stopped (Crux,
+        # 2026-12-05: the client retried a socket it could never reach for 50 minutes, until the walltime)
+{% if mount_timeout_s %}
+        while kill -0 "$try_pid" 2>/dev/null && [ ! -e "$started" ] && [ "$waited" -lt {{ mount_timeout_s }} ]; do
+            sleep 1; waited=$((waited + 1))
+        done
+        if kill -0 "$try_pid" 2>/dev/null && [ ! -e "$started" ]; then
+            timed_out=1
+            log "node $RANK: /cvmfs had not started the script after {{ mount_timeout_s }} s (cvmfs.mount_timeout_s): this try is stopped"
+            kill_tree TERM "$try_pid"; sleep 5; kill_tree KILL "$try_pid"
+        fi
+{% endif %}
+        # wait for the try's end; a SIGTERM to this node interrupts `wait`, not the try, which ends on its own
+        while :; do wait "$try_pid"; rc=$?; kill -0 "$try_pid" 2>/dev/null || break; done
+        if [ "$rc" -gt 128 ]; then wait "$try_pid" 2>/dev/null; local again=$?; [ "$again" = 127 ] || rc=$again; fi
+        [ -n "$timed_out" ] && [ ! -e "$started" ] && rc={{ job_exit.cvmfs_mount_timeout }}
         [ "$how" = first ] && first_try_rc=$rc     # the job ends with the first try's code, the real failure
         keep_default_local "$jobtmp" "$RUN_DIR/cvmfsexec_logs/$area_kind$RANK-$how"
         if [ -e "$started" ]; then                       # the script ran: its exit code, no retry
@@ -1009,6 +1033,10 @@ run_in_apptainer() {
 {% endif %}
         rm -rf "$jobtmp" 2>/dev/null || true
         log "node $RANK: the container did not start the script (exit $rc): /cvmfs did not mount"
+        if [ -n "${STOP_REQUESTED:-}" ]; then          # told to stop (walltime): no time for another try
+            log "node $RANK: told to stop: no more mount tries"
+            return "$first_try_rc"
+        fi
         [ "$how" = first ] && probe_cvmfs_servers
     done
     log "ERROR: /cvmfs could not be mounted ({{ (['first'] + mount_retries) | length }} tries, first exit $first_try_rc); the script did not run.{% if mount_debug %} cvmfsexec's logs: cvmfsexec_logs/ (in results.tgz){% else %} For cvmfsexec's logs, submit again with --output log.mount_debug=on{% endif %}"

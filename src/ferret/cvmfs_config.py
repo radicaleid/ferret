@@ -42,11 +42,13 @@ CLIENT_KEY = re.compile(r"^CVMFS_[A-Z0-9_]+$")
 # script spells such a path /./var/... (the same folder), which mountrepo leaves alone.
 AREA = "${area_cfg}"
 DIST = "${dist_cfg}"
-SOCK = "${sock}"                                  # ... the in-memory cache plugin's socket
+SOCK = "${sock}"                                  # ... the in-memory cache plugin's socket (always under /tmp:
+                                                  #     never rewritten by mountrepo, short enough for a socket)
 SHELL_VARS = (AREA, DIST, SOCK)                   # filled in by the mount script, not escaped
 RAM_PLUGIN = "usr/libexec/cvmfs/cache/cvmfs_cache_ram"   # in cvmfsexec's dist/ (the CVMFS client package)
 RAM_MIN_MB = 100                                  # the plugin's own minimum heap
 RAM_MAX_PERCENT = 80
+DEFAULT_MOUNT_TIMEOUT_S = 600                     # cvmfs.mount_timeout_s when the profile has none
 _warned: set[str] = set()
 
 
@@ -123,6 +125,13 @@ def resolve(site: dict) -> dict:
         if MANAGED.match(key):
             raise CvmfsSettingError(f"cvmfs.client.{key} is set by Ferret for the cache mode or by cvmfsexec; "
                                     "use cvmfs.cache (mode, base, quota_mb, alien) instead")
+    # cvmfs.mount_timeout_s: a try that hasn't started the script by then is stopped (0: no limit)
+    try:
+        mount_timeout = int(_get(site, "mount_timeout_s", DEFAULT_MOUNT_TIMEOUT_S) or 0)
+    except (TypeError, ValueError):
+        raise CvmfsSettingError("cvmfs.mount_timeout_s is a number of seconds (0: no limit)") from None
+    if mount_timeout < 0:
+        raise CvmfsSettingError("cvmfs.mount_timeout_s is 0 (no limit) or more seconds")
     retries = int(_get(site, "task_mount_retries", 0) or 0)
     if retries < 0:
         raise CvmfsSettingError("cvmfs.task_mount_retries is 0 or more")
@@ -139,7 +148,7 @@ def resolve(site: dict) -> dict:
         "mount_env": {str(k): str(v) for k, v in (_get(site, "mount_env") or {}).items()},
         "mount_retries": [r for r in _get(site, "mount_retries") or [] if r in MOUNT_RETRIES],
         "probe": _get(site, "probe"), "probe_urls": list(_get(site, "probe_urls") or []),
-        "task_mount_retries": retries, "client": client,
+        "task_mount_retries": retries, "mount_timeout_s": mount_timeout, "client": client,
         "cache": {"mode": mode, "base": base, "quota_mb": quota,
                   "job_tmp_paths": list(cache.get("job_tmp_paths") or ["${TMPDIR:-}"]),
                   "lustre_root": _get(site, "cache.lustre_root") or "/tmp/ferret_cvmfsexec",

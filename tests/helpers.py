@@ -87,11 +87,12 @@ def record_entries(tgz) -> dict:
 
 
 
-def fake_cvmfsexec(path, mount_fail: str = "", ram_plugin: bool | str = True) -> None:
+def fake_cvmfsexec(path, mount_fail: str = "", ram_plugin: bool | str = True, mount_hang: str = "") -> None:
     """A self-extracting cvmfsexec stand-in laid out like the real one (Crux cvmfsexec_4.51_el9): a
     shell header, then a tar.gz after __TAR_BELOW__ whose cvmfsexec skips the repository names up
     to "--" and runs the command (exits 16, as a failed mount, when the variable named by
-    `mount_fail` is set). It writes a CVMFS client log line to .cvmfsexec/log/atlas.cern.ch.log.
+    `mount_fail` is set; never mounts, as a client waiting for a socket, when `mount_hang` is). It
+    writes a CVMFS client log line to .cvmfsexec/log/atlas.cern.ch.log.
     ram_plugin: dist/ has CVMFS's in-memory cache plugin (a stand-in printing its usage; "broken": it
     cannot run, as with a missing library)."""
     import io
@@ -106,6 +107,8 @@ def fake_cvmfsexec(path, mount_fail: str = "", ram_plugin: bool | str = True) ->
              ' http_proxy environment" > "$HERE/log/atlas.cern.ch.log"\n'
              + (f'[ -n "${{{mount_fail}:-}}" ] && {{ echo "Failed to initialize root file catalog (16)" >&2; exit 16; }}\n'
                 if mount_fail else "")
+             + (f'[ -n "${{{mount_hang}:-}}" ] && {{ echo "Failed to connect to socket: No such file or directory" >&2; sleep 600; }}\n'
+                if mount_hang else "")
              + 'while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift\nexec "$@"\n').encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:

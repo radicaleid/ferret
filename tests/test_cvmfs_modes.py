@@ -329,7 +329,9 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
     used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
     area = f"{tmp_path}/cache/1234/node0-first"
     assert f'CVMFS_CACHE_ram_CMDLINE="{area}/cache_ram.sh,' \
-           f'{area}/cache_ram.conf"' in used and f'CVMFS_CACHE_ram_LOCATOR="unix={area}/ram.sock"' in used
+           f'{area}/cache_ram.conf"' in used
+    # the socket is always under /tmp (job format 36), short or long work-area path alike
+    assert f'CVMFS_CACHE_ram_LOCATOR="unix=/tmp/ferret_cvmfs.{os.getuid()}.1234/node0-first.sock"' in used
     # a long path: the socket goes to /tmp, and away with the job
     long_base = tmp_path / ("x" * 90)
     site["cvmfs"]["cache"]["base"] = str(long_base)
@@ -348,6 +350,10 @@ def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
         assert res.returncode == 0, res.stderr
         used = (run_dir / "cvmfsexec_logs" / "node0-first" / "default.local").read_text()
         area = f"{var_base}/4242/node0-first"
+        # a short work area under /var (Crux node mode, 2026-12-05: exactly 100 bytes): the socket isn't
+        # there, where mountrepo would have moved the client's side of it into <dist>/var
+        assert f'CVMFS_CACHE_ram_LOCATOR="unix=/tmp/ferret_cvmfs.{os.getuid()}.4242/node0-first.sock"' in used
+        assert "unix=/var" not in used and "unix=/./var" not in used
         assert f'CVMFS_CACHE_ram_CMDLINE="/.{area}/cache_ram.sh,' \
                f'/.{area}/cache_ram.conf"' in used and f'CVMFS_WORKSPACE="/.{area}/workspace"' in used
     finally:
@@ -379,3 +385,25 @@ def test_mount_none_runs_in_the_image_without_cvmfs(tmp_path):
     assert "no /cvmfs in the image (cvmfs.mount: none)" in res.stderr
     assert "with cvmfsexec" not in res.stderr
     assert not (tmp_path / "cache" / "1234").exists() or not any((tmp_path / "cache" / "1234").iterdir())
+
+
+def test_a_mount_that_never_starts_the_script_is_stopped(tmp_path):
+    """cvmfs.mount_timeout_s (job format 36; Crux, 2026-12-05: a client retried a socket it could never
+    reach for 50 minutes, until the walltime): a try that hasn't started the script after the limit is
+    stopped, and the job ends with 88 when no try started it."""
+    import time
+    site = crux_site(tmp_path)
+    site["cvmfs"].update(mount_timeout_s=5, mount_retries=[])
+    fake_cvmfsexec(site["cvmfs"]["exe"], mount_hang="FERRET_TEST_HANG")
+    start = time.time()
+    res, _ = _run(tmp_path, site, env={"FERRET_TEST_HANG": "1"})
+    assert time.time() - start < 60, "the try was not stopped"
+    assert res.returncode == 88, res.stderr
+    assert "/cvmfs had not started the script after 5 s (cvmfs.mount_timeout_s): this try is stopped" in res.stderr
+    assert "payload ran" not in res.stdout
+    with pytest.raises(C.CvmfsSettingError, match="0 \\(no limit\\) or more"):
+        C.resolve({**site, "cvmfs": {**site["cvmfs"], "mount_timeout_s": -1}})
+    # a mount that works is not affected by the limit
+    fake_cvmfsexec(site["cvmfs"]["exe"])
+    res, _ = _run(tmp_path / "ok", site, '#!/bin/bash\nsleep 8; echo payload ran\n')
+    assert res.returncode == 0 and "payload ran" in res.stdout, res.stderr
