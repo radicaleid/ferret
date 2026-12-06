@@ -254,6 +254,8 @@ The ready-made batch script comes from the site profile; `ferret --site perlmutt
 | `task` | one per task: each task mounts /cvmfs itself; a failed mount is retried inside the container only `cvmfs.task_mount_retries` times, else the task ends with 90 | `task<T>-<try>` |
 | `alien` | a shared folder kept between jobs, production's too (`alien.caches`, `use`, optionally over a read-only `lower`; `write: false` reads it only, with a per-node cache in front). It must exist, or the job stops with 89 | `alien<N>-<try>` (workspace only) |
 
+**Mount time limit (`cvmfs.mount_timeout_s`, default 600, job format 36).** A mount try that hasn't started the script after that many seconds is stopped, and the next way in `mount_retries` is tried. A job where no try started the script ends with 88. Once the node is told to stop (walltime), no further try is started. `0` means no limit. The in-memory cache's socket is always `/tmp/ferret_cvmfs.<uid>.<job>/<area>.sock`, removed when the job ends.
+
 **In memory (`cvmfs.cache.memory`, job format 34; off by default).** `size: 4000` (MB, at least 100) or `size: "10%"` (of the node's RAM) keeps each mount's cache in RAM with CVMFS's `cvmfs_cache_ram` plugin, taken from the cvmfsexec's own `dist/` (`scripts/build_cvmfsexec.sh` lists the plugins in its `.info`; a cvmfsexec without it stops the mount with a message). It works with every mode:
 - **`node`:** one RAM cache per node.
 - **`task`:** one per task, so a node uses tasks × size.
