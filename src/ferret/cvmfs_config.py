@@ -143,7 +143,7 @@ def resolve(site: dict) -> dict:
     cfg = {
         "mount": mount if mounting else None, "exe": _get(site, "exe") if mounting else None,
         "exe_name": _get(site, "exe_name"), "mounting": mounting,
-        "repos": list(_get(site, "repos") or []), "server_url": _get(site, "server_url") or "",
+        "repos": list(_get(site, "repos") or []), "server_url": _get(site, "server_url") or None,
         "http_proxy": (fill_site(str(http_proxy), site) or "") if http_proxy else "",
         "mount_env": {str(k): str(v) for k, v in (_get(site, "mount_env") or {}).items()},
         "mount_retries": [r for r in _get(site, "mount_retries") or [] if r in MOUNT_RETRIES],
@@ -294,6 +294,21 @@ def _posix(name: str, *, alien: str | None = None, base: str | None = None, quot
     lines = [_line(f"CVMFS_CACHE_{name}_TYPE", "posix"), _line(f"CVMFS_CACHE_{name}_BASE", base),
              _line(f"CVMFS_CACHE_{name}_SHARED", "yes")]
     return lines + ([_line(f"CVMFS_CACHE_{name}_QUOTA_LIMIT", quota)] if quota else [])
+
+
+def repo_lines(cfg: dict) -> list[str]:
+    """The lines written to dist/etc/cvmfs/config.d/<repo>.local for each mounted repository: the
+    server and proxy from the config (cvmfs.server_url, cvmfs.http_proxy), when set. CVMFS reads that
+    file last, after the config repository's domain.d/ and config.d/ files and cvmfsexec's own
+    config.d/config-osg.opensciencegrid.org.conf, which set CVMFS_SERVER_URL again after default.local
+    (Crux, 2026-12-05: a server in default.local was never used). Empty when neither is set: then
+    CVMFS uses the servers of cvmfsexec's own config. A ";" list in server_url is tried in order."""
+    lines = []
+    if cfg["server_url"]:
+        lines.append(_line("CVMFS_SERVER_URL", cfg["server_url"]))
+    if cfg["http_proxy"]:
+        lines.append(_line("CVMFS_HTTP_PROXY", cfg["http_proxy"]))
+    return ["# ---- added by Ferret: cvmfs.server_url / cvmfs.http_proxy from the config"] + lines if lines else []
 
 
 def local_lines(cfg: dict) -> list[str]:

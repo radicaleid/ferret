@@ -715,6 +715,18 @@ cat >> "$local_file" <<FERRET_LOCAL
 {{ line }}
 {% endfor %}
 FERRET_LOCAL
+{% if repo_lines %}
+# the server and proxy from the config, per repository: config.d/<repo>.local is read last, so the
+# OSG config files can't set them back (see cvmfs_config.repo_lines)
+mkdir -p "$dist/etc/cvmfs/config.d"
+for repo in $CVMFS_REPOS; do
+    cat >> "$dist/etc/cvmfs/config.d/$repo.local" <<'FERRET_REPO'
+{% for line in repo_lines %}
+{{ line }}
+{% endfor %}
+FERRET_REPO
+done
+{% endif %}
 touch "$area/.cvmfsexec"               # newer than the copied file: the next run reuses this unpacked copy
 exec "$area/cvmfsexec" $CVMFS_REPOS -- "${cmd[@]}"
 MOUNT
@@ -832,8 +844,11 @@ add_bind() {            # <dir>: -B dir once, skipped when an earlier bind alrea
 }
 
 keep_default_local() {  # <work area> <dest>: the default.local the mount used (Ferret's lines at its end)
-    local f="$1/.cvmfsexec/dist/etc/cvmfs/default.local"
+    local f="$1/.cvmfsexec/dist/etc/cvmfs/default.local" r
     [ -f "$f" ] && mkdir -p "$2" && cp -f "$f" "$2/default.local" 2>/dev/null
+    for r in "$1"/.cvmfsexec/dist/etc/cvmfs/config.d/*.local; do   # the per-repository server and proxy
+        [ -f "$r" ] && mkdir -p "$2/config.d" && cp -f "$r" "$2/config.d/" 2>/dev/null
+    done
     return 0
 }
 

@@ -54,7 +54,8 @@ def test_settings_are_checked_and_name_the_key():
     site = copy.deepcopy(test_site("crux"))
     cfg = C.resolve(site)
     assert (cfg["cache"]["mode"], cfg["cache"]["base"], cfg["cache"]["quota_mb"]) == ("node", "job_tmp", None)
-    assert cfg["server_url"].startswith("http://v4cvmfs.atlas-ml.org") and cfg["http_proxy"] == "http://proxy.alcf.anl.gov:3128"
+    # no CVMFS server named in the shipped profile (servers change; the user config sets one)
+    assert cfg["server_url"] is None and cfg["http_proxy"] == "http://proxy.alcf.anl.gov:3128"
     bad = [({"cache": {"mode": "disk"}}, "cvmfs.cache.mode is one of node, task, alien"),
            ({"cache": {"base": "scratch"}}, "cvmfs.cache.base is one of"),
            ({"cache": {"quota_mb": "4GB"}}, "quota_mb is a number of MB"),
@@ -102,9 +103,15 @@ def test_the_default_local_lines_for_each_mode():
     """Server and proxy first, then the cache mode's lines, then cvmfs.client; ${area_cfg} stays for the shell."""
     site = copy.deepcopy(test_site("crux"))
     site["cvmfs"]["client"] = {"CVMFS_TIMEOUT": 10, "CVMFS_DEBUGLOG": "$HOME/x"}
+    site["cvmfs"]["server_url"] = "http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/@fqrn@"
     node = C.local_lines(C.resolve(site))
-    assert node[1:4] == ["CVMFS_SERVER_URL='http://v4cvmfs.atlas-ml.org:6081/cvmfs/@fqrn@'",
+    assert node[1:4] == ["CVMFS_SERVER_URL='http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/@fqrn@'",
                          "CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'", 'CVMFS_CACHE_BASE="${area_cfg}/cache"']
+    # ... and for each repository (config.d/<repo>.local, read last); without a server, the proxy only
+    assert C.repo_lines(C.resolve(site))[1:] == ["CVMFS_SERVER_URL='http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/@fqrn@'", "CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'"]
+    assert C.repo_lines(C.resolve({**site, "cvmfs": {**site["cvmfs"], "server_url": None}}))[1:] == \
+        ["CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'"]
+    assert C.repo_lines(C.resolve({**site, "cvmfs": {**site["cvmfs"], "server_url": None, "http_proxy": None}})) == []
     assert not any(line.startswith("CVMFS_QUOTA_LIMIT") for line in node)       # CVMFS's default size
     assert node[-2:] == ["CVMFS_TIMEOUT='10'", "CVMFS_DEBUGLOG='\\$HOME/x'"]       # $ stays literal
     site["cvmfs"]["cache"]["quota_mb"] = 8000
@@ -306,11 +313,15 @@ def test_upkeep_works_on_a_named_cache(tmp_path):
         cvmfs_alien.resolve(site, "check", cache="prod")
 
 
-def test_discovery_times_the_pinned_server_first():
+def test_discovery_times_the_configured_server_first():
     from ferret import record
-    facts = record._cvmfs_facts(test_site("crux"))
-    assert facts["probe_urls"][0] == "http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch/.cvmfspublished"
-    assert len(facts["probe_urls"]) == 4 and facts["count_root"] is None       # base job_tmp: nothing shared to count
+    facts = record._cvmfs_facts(test_site("crux"))                      # none named: the probe URLs only
+    assert len(facts["probe_urls"]) == 3 and facts["count_root"] is None       # base job_tmp: nothing shared to count
+    site = copy.deepcopy(test_site("crux"))
+    site["cvmfs"]["server_url"] = "http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/@fqrn@;http://other:8000/cvmfs/@fqrn@"   # a list: its first server
+    facts = record._cvmfs_facts(site)
+    assert facts["probe_urls"][0] == "http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/atlas.cern.ch/.cvmfspublished"
+    assert len(facts["probe_urls"]) == 4
 
 
 def test_memory_mode_jobs_start_the_plugin_from_cvmfsexecs_dist(tmp_path):
@@ -407,3 +418,18 @@ def test_a_mount_that_never_starts_the_script_is_stopped(tmp_path):
     fake_cvmfsexec(site["cvmfs"]["exe"])
     res, _ = _run(tmp_path / "ok", site, '#!/bin/bash\nsleep 8; echo payload ran\n')
     assert res.returncode == 0 and "payload ran" in res.stdout, res.stderr
+
+
+
+def test_the_configured_server_is_written_for_every_repository(tmp_path):
+    """cvmfs.server_url from the config (job format 38; Crux, 2026-12-05: the OSG config files set
+    CVMFS_SERVER_URL again after default.local, so the server there was never used): each repository
+    gets config.d/<repo>.local with the server and proxy, which CVMFS reads last. Kept in cvmfsexec_logs/."""
+    site = crux_site(tmp_path)
+    site["cvmfs"]["server_url"] = "http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/@fqrn@"
+    res, run_dir = _run(tmp_path, site)
+    assert res.returncode == 0, res.stderr
+    kept = run_dir / "cvmfsexec_logs" / "node0-first" / "config.d"
+    for repo in site["cvmfs"]["repos"]:
+        text = (kept / f"{repo}.local").read_text()
+        assert "CVMFS_SERVER_URL='http://cvmfs-s1goc.opensciencegrid.org:8000/cvmfs/@fqrn@'" in text and "CVMFS_HTTP_PROXY='http://proxy.alcf.anl.gov:3128'" in text

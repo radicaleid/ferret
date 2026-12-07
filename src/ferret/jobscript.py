@@ -129,7 +129,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          the script (exit 88); no more mount tries once the node is told to stop
 #   37     after --setup, the proxy variables are the site's again but FRONTIER_SERVER is the setup's
 #          (asetup builds on it): said when changed, WARNING when it dropped one of the job's proxyurls
-JOB_FORMAT = 37
+#   38     cvmfs.server_url / http_proxy from the config also go to config.d/<repo>.local for each
+#          repository (read last: the OSG config can't set them back); Crux names no server by default
+JOB_FORMAT = 38
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.
