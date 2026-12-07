@@ -83,7 +83,8 @@ def _watch(args, backend, runs, single, every_active, site_of, keep):
         mode = (f"{backend.name} daemon (every active run; new ones picked up)" if every_active
                 else f"{backend.name} monitor pass for {len(runs)} run(s)")
         display = watchview.WatchDisplay(out, args.poll, mode, heartbeat=args.heartbeat, detail=args.detail,
-                                         site_of=site_of, not_watched=not_watched)
+                                         site_of=site_of, not_watched=not_watched,
+                                         running_every_s=int(args.running_every * 60))
         final = watch_many(None if every_active else runs, poll_s=args.poll, log=out.say,
                            display=display, keep=keep)
         display.finish()
@@ -419,6 +420,9 @@ def _add_status(sub) -> None:
                     f"within this time (24h, 90m, 2d; default {RECENT_DEFAULT})")
     sp.add_argument("--heartbeat", type=int, default=10, metavar="N", help="with --watch: a one-line per-site "
                     "summary after N passes with no change (0 = never; default 10)")
+    sp.add_argument("--running-every", type=float, default=watchview_running_min(), metavar="MIN",
+                    help="with --watch: every MIN minutes, how long each running job has been running "
+                    "(0 = never; default %(default)g)")
     sp.add_argument("--detail", action="store_true", help="with --watch: one line per run instead of one line "
                     "for several runs of a site failing the same way")
     sp.add_argument("--log", metavar="FILE", help="with --watch: the log file (default: "
@@ -428,3 +432,9 @@ def _add_status(sub) -> None:
     sp.add_argument("--globusiri-log", action="store_true", help="with --watch: also show GlobusIRI's own "
                     "lines (always in the log)")
     sp.set_defaults(fn=cmd_status)
+
+
+def watchview_running_min() -> float:
+    """The default of --running-every, in minutes (watchview.RUNNING_EVERY_S)."""
+    from .. import watchview
+    return watchview.RUNNING_EVERY_S / 60

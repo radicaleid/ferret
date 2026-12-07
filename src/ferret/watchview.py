@@ -9,6 +9,9 @@
     heartbeat  when nothing changed for `heartbeat` passes: one line of per-site counts and how often
                passes really come (measured: a backend may wait --poll after a long pass, not between
                pass starts)
+    running    every `running_every_s` (default 30 min): how long each running job has been running,
+               grouped by site (from the pass that first saw it running; a job already running when
+               the watch began is shown as "at least", with its time since submission)
     end        a table of the runs that ended during the watch, grouped by site, with totals
 
 Everything also goes to a log file (always, with UTC times); `silent` prints nothing to the
@@ -29,6 +32,7 @@ from .runstates import RUN_RETRYING, done, error_text, short_error
 from .timeutil import parse_iso, span_rough
 
 PASS_TIMES_KEPT = 6                 # the gap shown is the median of the last few passes
+RUNNING_EVERY_S = 30 * 60           # how often the watch says how long each running job has run
 
 JOB_ID_RE = re.compile(r"\bjob (\d[\w.\-]*)")
 
@@ -110,8 +114,11 @@ class WatchDisplay:
     """Turns each pass's views into the lines described above (see the module docstring)."""
 
     def __init__(self, out: Output, poll_s: int, mode: str, heartbeat: int = 10, detail: bool = False,
-                 site_of=None, not_watched: int = 0):
+                 site_of=None, not_watched: int = 0, running_every_s: int = RUNNING_EVERY_S):
         self.out, self.poll_s, self.mode = out, poll_s, mode
+        self.running_every_s = running_every_s         # 0: no running-time report
+        self.running_since: dict[str, tuple[datetime, bool]] = {}  # run -> (first seen running, seen start)
+        self.last_running_report: float | None = None  # set at the first pass
         self.heartbeat, self.detail = heartbeat, detail
         self.site_of = site_of or (lambda view: view.get("site") or "?")
         self.not_watched = not_watched
@@ -137,7 +144,10 @@ class WatchDisplay:
 
     # ------------------------------------------------------------------ each pass
     def on_pass(self, views: dict[str, dict]) -> None:
-        self.pass_times.append(time.monotonic())
+        pass_time = time.monotonic()                   # one clock reading per pass
+        self.pass_times.append(pass_time)
+        if self.last_running_report is None:
+            self.last_running_report = pass_time
         for run_id, st in views.items():
             if st.get("job_id"):
                 self.out.job_runs[str(st["job_id"])] = run_id
@@ -154,6 +164,9 @@ class WatchDisplay:
             site, now = self.site_of(st), label(st)
             before = self.last.get(run_id)
             self.last[run_id] = now
+            if now == "running" and run_id not in self.running_since:
+                # seen start: it was seen queued or submitted before (not already running at the start)
+                self.running_since[run_id] = (_now(), before is not None and not first)
             if first and not done(st):
                 before = now                            # shown in the start block, not as a change
             if before != now:
@@ -182,6 +195,29 @@ class WatchDisplay:
             self.quiet_passes += 1
             if self.heartbeat and self.quiet_passes % self.heartbeat == 0:
                 self.out.say(f"{_now():%H:%M} {self._summary()} · {self.cadence()}")
+        if self.running_every_s and pass_time - self.last_running_report >= self.running_every_s:
+            self.last_running_report = pass_time
+            for line in self.running_lines():
+                self.out.say(line)
+
+    def running_lines(self) -> list[str]:
+        """How long each job still running has been running, grouped by site, longest first."""
+        going = {r: st for r, st in self.views.items()
+                 if r not in self.ended and label(st) == "running" and r in self.running_since}
+        if not going:
+            return []
+        lines = [f"{_now():%H:%M} running ({len(going)}):"]
+        for site, runs in self._by_site(going).items():
+            lines.append(f"      {site}")
+            for st in sorted(runs, key=lambda v: self.running_since[v["run_id"]][0]):
+                since, seen_start = self.running_since[st["run_id"]]
+                span = took(since.isoformat())
+                text = (f"running {span}" if seen_start
+                        else f"running at least {span} (already running when the watch began; "
+                             f"submitted {took(st.get('created_at'))} ago)")
+                job = f"  (job {st['job_id']})" if st.get("job_id") else ""
+                lines.append(f"        {st['run_id']:<48} {text}{job}")
+        return lines
 
     def _change_line(self, run_id: str, st: dict, before: str | None, now: str) -> str:
         what = f"{before} -> {now}" if before else f"new: {now}"
