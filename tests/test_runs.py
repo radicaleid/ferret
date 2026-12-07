@@ -868,3 +868,33 @@ def test_globusiri_job_site_and_token_lifetime(tmp_path, monkeypatch):
         GI._seconds("two hours")
 
 
+
+
+def test_the_watch_says_how_long_each_job_has_been_running(tmp_path):
+    """`status --watch` (2026-12-06): every --running-every minutes (default 30), one block of the jobs
+    still running and how long they have run, by site. A job seen starting is timed from the pass that
+    first saw it running; one already running when the watch began is "at least", with its time since
+    submission. 0 turns it off."""
+    import re
+    display, out, stream = _display(tmp_path, running_every_s=1800)
+    display.on_pass({"a": _v("a", "ALCF_CRUX", plugin="queued", job_id="101", created_at="2026-12-06T10:00:00Z"),
+                     "b": _v("b", "ALCF_CRUX", job_id="102", created_at="2026-12-06T09:00:00Z")})
+    display.on_pass({"a": _v("a", "ALCF_CRUX", job_id="101", created_at="2026-12-06T10:00:00Z"),
+                     "b": _v("b", "ALCF_CRUX", job_id="102", created_at="2026-12-06T09:00:00Z")})
+    assert "running (" not in stream.getvalue()                    # not yet 30 minutes
+    display.last_running_report -= 1800                            # 30 minutes later
+    display.on_pass({"a": _v("a", "ALCF_CRUX", job_id="101", created_at="2026-12-06T10:00:00Z"),
+                     "b": _v("b", "ALCF_CRUX", job_id="102", created_at="2026-12-06T09:00:00Z"),
+                     "c": _v("c", "ALCF_CRUX", status="finished", plugin=None)})
+    text = stream.getvalue()
+    assert "running (2):" in text and "      crux" in text
+    assert re.search(r"\n\s+a\s+running \S+ \S+  \(job 101\)", text), text
+    assert re.search(r"\n\s+b\s+running at least \S+ \S+ \(already running when the watch began; "
+                     r"submitted \S+ \S+ ago\)  \(job 102\)", text), text
+    assert "\n        c " not in text                              # ended runs aren't listed
+    # off with 0
+    display, out, stream = _display(tmp_path / "off", running_every_s=0)
+    display.on_pass({"b": _v("b", "ALCF_CRUX", job_id="102")})
+    display.last_running_report -= 10 ** 6
+    display.on_pass({"b": _v("b", "ALCF_CRUX", job_id="102")})
+    assert "running (" not in stream.getvalue()
