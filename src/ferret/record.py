@@ -44,7 +44,8 @@ def _cvmfs_facts(site: dict) -> dict:
         return {"exe": None, "count_root": None, "probe_urls": []}
     urls = list(cv["probe_urls"])
     if cv["server_url"] and "@fqrn@" in cv["server_url"]:
-        pinned = cv["server_url"].replace("@fqrn@", "atlas.cern.ch").rstrip("/") + "/.cvmfspublished"
+        first = cv["server_url"].split(";")[0]          # a ";" list: its first server
+        pinned = first.replace("@fqrn@", "atlas.cern.ch").rstrip("/") + "/.cvmfspublished"
         urls = [pinned] + [u for u in urls if u != pinned]
     return {"exe": cv["exe"], "count_root": cv["cache"]["lustre_root"] if cv["cache"]["base"] == "lustre" else None,
             "probe_urls": urls}
