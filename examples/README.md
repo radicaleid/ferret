@@ -54,7 +54,7 @@ project's own paths"); `ferret --site crux vet` says what is missing.
 | Example | Site | What it shows |
 |---|---|---|
 | [crux_pytorch.sh](atlas/crux_pytorch.sh) | Crux | PyTorch from an ATLAS nightly in the el9 image, `/cvmfs` mounted by cvmfsexec; full record and CVMFS logs; 1 h |
-| [crux_athena_art_test.sh](atlas/crux_athena_art_test.sh) | Crux | an Athena ART test from the nightly; its transform logs and HITS file in `results.tgz` |
+| [crux_athena_art_test.sh](atlas/crux_athena_art_test.sh) | Crux | an Athena ART test from the nightly; its transform logs and HITS file in `results.tgz`; full mode, with the Frontier client's debug log (`FRONTIER_LOG_LEVEL=debug`, in `task_0/work/frontier.log`) |
 | [perlmutter_fastchain.sh](atlas/perlmutter_fastchain.sh) | Perlmutter | the FastChain test in the ATLAS el9 container (ALRB); two `--setup` lines in order |
 | [perlmutter_pytorch_alrb.sh](atlas/perlmutter_pytorch_alrb.sh) | Perlmutter | PyTorch from an ATLAS nightly in the ATLAS el9 container (ALRB) |
 
