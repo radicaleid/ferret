@@ -45,5 +45,7 @@ def test_adopt_examples_render(script, tmp_path):
     shown = script.read_text()
     if "--setup" in shown:                            # the setup lines reach the job
         assert "FERRET_SETUP" in job["template_vars"]["command"] or "FERRET_SETUP" in str(job)
+    if "N_TASK:-16" in shown:                         # the 16x8 layout reaches the job (one node, 16 tasks)
+        assert job["resources"]["n_node"] == 1 and "16" in str(job)
     if "n_task_per_node=2" in shown:                  # Perlmutter: one leader per node asked of the IRI
         assert job["resources"]["n_process_per_node"] == 1 and job["resources"]["n_node"] == 2
