@@ -15,9 +15,9 @@ level: standard
 items: {}
 
 levels:
-  minimal: [local.run_json, local.iri_report]
+  minimal: [local.run_json, local.iri_report, local.job_logs]
   standard: [log.stamp, log.ferret, results, record.timeline, record.usage,
-             local.unpack, local.run_json, local.iri_report, local.watch_log]
+             local.unpack, local.run_json, local.iri_report, local.watch_log, local.job_logs]
   full: all
 
 # .ferret/ (Ferret's helper scripts and marks in the run directory) at the end of the job:
@@ -69,6 +69,7 @@ catalog:
   record.timeline:  {where: facility, what: "job record: script start and end times, exit code"}
   record.usage:     {where: facility, what: "job record: per task, CPU time used (user, system), peak memory of its largest process, blocks read and written (needs python3 on the node)"}
   local.unpack:     {where: here, what: "results.tgz unpacked into $FERRET_RESULTS_DIR/<run>/files/"}
+  local.job_logs:   {where: here, what: "the scheduler's stdout and stderr (PBS/Slurm, as GlobusIRI downloaded them) copied to $FERRET_RESULTS_DIR/<run>/job_logs/"}
   local.run_json:   {where: here, what: "$FERRET_RESULTS_DIR/<run>/run.json: site, request, scheduler, results, record"}
   local.iri_report: {where: here, what: "iri_job_report.json in GlobusIRI's run directory (run.json's scheduler section)"}
   local.watch_log:  {where: here, what: "a log file for every watch ($FERRET_HOME/logs/watch/); --silent always writes it"}

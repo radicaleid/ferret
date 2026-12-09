@@ -181,6 +181,7 @@ def test_no_results_and_a_task_that_never_finishes(tmp_path):
 
 def test_status_unpacks_results_into_the_results_dir(tmp_path, monkeypatch):
     import tarfile
+    from pathlib import Path
 
     from ferret import results as RS
     monkeypatch.setenv("FERRET_RESULTS_DIR", str(tmp_path / "results"))
@@ -200,6 +201,20 @@ def test_status_unpacks_results_into_the_results_dir(tmp_path, monkeypatch):
     assert "1 left on the facility or excluded" in "\n".join(RS.describe(s))
     assert RS.unpack("run-1", tgz) == s                        # again: nothing changes
     assert RS.find_archive(str(tgz.parent)) == tgz
+    # the scheduler's stdout and stderr (GlobusIRI's <name>_stdout.txt, _stderr.txt) go to job_logs/
+    # beside files/ (2026-12-09), and again only when the download changed; unpacking keeps them
+    (tgz.parent / "run-1_stdout.txt").write_text("out\n")
+    (tgz.parent / "run-1_stderr.txt").write_text("[ferret batch] node 0: exit code 0\n")
+    logs = RS.copy_job_logs("run-1", str(tgz.parent))
+    assert [Path(p).name for p in logs] == ["run-1_stdout.txt", "run-1_stderr.txt"]
+    kept = tmp_path / "results" / "run-1" / "job_logs"
+    assert (kept / "run-1_stderr.txt").read_text() == "[ferret batch] node 0: exit code 0\n"
+    (tgz.parent / "run-1_stderr.txt").write_text("[ferret batch] node 0: exit code 0\nmore\n")
+    RS.copy_job_logs("run-1", str(tgz.parent))
+    assert (kept / "run-1_stderr.txt").read_text().endswith("more\n")
+    tgz.touch(); RS.unpack("run-1", tgz)
+    assert (kept / "run-1_stdout.txt").exists()
+    assert RS.copy_job_logs("run-1", str(tmp_path / "nowhere")) == []
 
 
 def test_setup_scripts(tmp_path):

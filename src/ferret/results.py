@@ -7,6 +7,7 @@ the ones left on the facility with the reason (too big, past the total, excluded
 
     unpack(run_id, tgz)   extract once (again if the archive is newer) and summarise
     summary(files_dir)    counts and the left-out files, from the manifest
+    copy_job_logs(run_id, local_run_dir)   the scheduler's stdout and stderr -> <run_id>/job_logs/
 """
 from __future__ import annotations
 
@@ -60,6 +61,34 @@ def unpack(run_id: str, tgz: str | Path) -> dict:
         safe_extract(tgz, dest)
         mark.write_text(stamp)
     return summary(dest)
+
+
+JOB_LOG_PATTERNS = ("*_stdout.txt", "*_stderr.txt")     # GlobusIRI's names for the job's PBS/Slurm output
+
+
+def job_logs_dir(run_id: str) -> Path:
+    """$FERRET_RESULTS_DIR/<run_id>/job_logs: beside files/, which is replaced on each unpack."""
+    return results_root() / run_id / "job_logs"
+
+
+def copy_job_logs(run_id: str, local_run_dir: str | None) -> list[str]:
+    """Copy the scheduler's stdout and stderr (PBS on Crux, Slurm on Perlmutter: the job's own log,
+    with Ferret's `[ferret batch]` lines), as GlobusIRI downloaded them into the run's directory, to
+    job_logs/. A file is copied again only when the download is newer or a different size. The
+    paths copied (empty when there were none yet)."""
+    if not local_run_dir or not Path(local_run_dir).is_dir():
+        return []
+    dest, copied = job_logs_dir(run_id), []
+    for pattern in JOB_LOG_PATTERNS:
+        for src in sorted(Path(local_run_dir).glob(pattern)):
+            target = dest / src.name
+            st = src.stat()
+            if not (target.exists() and target.stat().st_size == st.st_size
+                    and target.stat().st_mtime_ns >= st.st_mtime_ns):
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+            copied.append(str(target))
+    return copied
 
 
 def describe(s: dict) -> list[str]:

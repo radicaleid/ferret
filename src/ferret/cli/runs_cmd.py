@@ -291,6 +291,9 @@ def cmd_results(args):
         return CLI.FAILED
     for line in results.describe(results.unpack(run_id, tgz)):
         print(line)
+    logs = results.copy_job_logs(run_id, str(tgz.parent))       # the scheduler's stdout and stderr too
+    if logs:
+        print(f"job logs: {', '.join(Path(p).name for p in logs)} in {results.job_logs_dir(run_id)}")
     return CLI.OK
 
 
