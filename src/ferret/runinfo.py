@@ -124,6 +124,7 @@ def build(view: dict, run_dir: Path) -> dict:
         "outputs": submission["outputs"] if "outputs" in submission else bundle_outputs(submission.get("bundle")),
         "paths": {"globusiri_run_dir": str(run_dir), "bundle": submission.get("bundle"),
                   "results_files": str(files) if files.is_dir() else None,
+                  "job_logs": str(RS.job_logs_dir(view["run_id"])) if RS.job_logs_dir(view["run_id"]).is_dir() else None,
                   "remote_run_dir": state.get("remote_work_dir")},
     }
 

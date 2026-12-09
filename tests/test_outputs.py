@@ -29,7 +29,7 @@ def test_the_output_items(capsys):
     out = O.resolve()
     assert out["_level"] == "standard" and out["scratch.keep"] == "on_failure"
     on = sorted(k for k, v in out.items() if v is True)
-    assert on == ["local.iri_report", "local.run_json", "local.unpack", "local.watch_log", "log.ferret",
+    assert on == ["local.iri_report", "local.job_logs", "local.run_json", "local.unpack", "local.watch_log", "log.ferret",
                   "log.stamp", "record.timeline", "record.usage", "results"]
     assert O.record_parts(out) == ["timeline", "usage"]
     # ---- older switches are output items
