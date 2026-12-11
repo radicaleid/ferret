@@ -25,6 +25,7 @@ AGE_BY = ("atime", "mtime")
 SCRIPT = "ferret_cvmfs_alien.sh"             # the job's input (templates/ferret_cvmfs_alien.sh)
 REPORT = "alien_report.txt"                  # what the job writes, staged back
 CLEAN_LIST = "alien_clean_list.txt.gz"       # clean: the files listed (or removed)
+LEASE_STALE_DEFAULT_S = 900                  # leases off in the profile: still judge any that are there
 UPKEEP_DEFAULTS = {"queue": None, "walltime": "30m", "txn_max_age_min": 120, "max_age_days": None,
                    "age_by": "atime"}
 
@@ -46,9 +47,21 @@ class Upkeep:
     max_age_days: float | None = None
     age_by: str = "atime"
     apply: bool = False
+    wait: bool = False                              # setup, clean --apply: wait for live leases to end
+    wait_min: float | None = None                   # ... for at most this long (None: half the walltime)
+    lease_stale_s: int = 900                        # a lease file that does not say when it is stale
     queue: str | None = None
     walltime: str = "30m"
     sources: dict = field(default_factory=dict)     # where dir, group and each upkeep value came from
+
+    def wait_s(self) -> int:
+        """How long the job waits for live leases: --wait MIN, else half its walltime."""
+        from .timeutil import parse_duration
+        if not self.wait:
+            return 0
+        if self.wait_min is not None:
+            return int(self.wait_min * 60)
+        return int((parse_duration(self.walltime, bare="m") or 1800) / 2)
 
     def env(self) -> dict[str, str]:
         """The job's ALIEN_* variables (see the script's header)."""
@@ -61,6 +74,9 @@ class Upkeep:
             "ALIEN_AGE_BY": self.age_by, "ALIEN_APPLY": "1" if self.apply else "0",
             # a lock older than this job's walltime was left by a killed job
             "ALIEN_LOCK_STALE_S": str(int(parse_duration(self.walltime, bare="m") or 3600)),
+            # jobs' leases (cvmfs.cache.alien.lease): when one counts as stale, and whether to wait
+            "ALIEN_LEASE_STALE_S": str(self.lease_stale_s),
+            "ALIEN_WAIT": "1" if self.wait else "0", "ALIEN_WAIT_S": str(self.wait_s()),
         }
 
 
@@ -100,7 +116,7 @@ def resolve(site: dict, action: str, **options) -> Upkeep:
         picked[key] = given if given is not None else setting
         sources[key] = "command line" if given is not None else where
     flags = {k: v for k, v in options.items() if v is not None}
-    unknown = set(flags) - {"fix_perms", "count", "write_test", "apply"}
+    unknown = set(flags) - {"fix_perms", "count", "write_test", "apply", "wait", "wait_min"}
     if unknown:
         raise AlienError(f"unknown option(s) {', '.join(sorted(unknown))}")
     folder = str(picked["dir"] or "")
@@ -117,10 +133,20 @@ def resolve(site: dict, action: str, **options) -> Upkeep:
         raise AlienError("max_age_days must be more than 0 (or not set, to keep every object)")
     if parse_duration(picked["walltime"], bare="m") is None:
         raise AlienError(f"walltime {picked['walltime']!r} is not a duration (30m, 1h, 01:00:00)")
+    if flags.get("wait") and action == "check":
+        raise AlienError("--wait is for setup and clean --apply (check only lists the leases)")
+    if flags.get("wait_min") is not None and flags["wait_min"] < 0:
+        raise AlienError("--wait MIN is 0 or more minutes")
+    from .cvmfs_config import CvmfsSettingError, lease_settings
+    try:
+        lease = lease_settings(alien)
+    except CvmfsSettingError as exc:
+        raise AlienError(str(exc)) from None
     return Upkeep(action=action, dir=folder.rstrip("/") or "/", group=picked["group"],
                   txn_age_min=int(picked["txn_age_min"]),
                   max_age_days=None if picked["max_age_days"] is None else float(picked["max_age_days"]),
                   age_by=picked["age_by"], queue=picked["queue"], walltime=str(picked["walltime"]),
+                  lease_stale_s=lease["stale_after_s"] if lease else LEASE_STALE_DEFAULT_S,
                   sources=sources, **flags)
 
 
@@ -245,7 +271,7 @@ def report_run(run: str | Path, out_root: str | Path, log=print, state: dict | N
 def exit_code(report: dict) -> int:
     """The job's verdict as an ALIEN code (ok, problems, refused, locked; anything else: error)."""
     return {"ok": ALIEN.OK, "problems": ALIEN.PROBLEMS, "refused": ALIEN.REFUSED,
-            "locked": ALIEN.LOCKED}.get(str(report.get("status")), ALIEN.ERROR)
+            "locked": ALIEN.LOCKED, "busy": ALIEN.BUSY}.get(str(report.get("status")), ALIEN.ERROR)
 
 
 def to_markdown(r: dict) -> str:
@@ -265,6 +291,11 @@ def to_markdown(r: dict) -> str:
         lines.append(f"- leftovers: txn {r.get('txn_files', '?')} files{oldest}, "
                      f"quarantaine {r.get('quarantaine_files', '?')}")
         lines.append(f"- file system {r.get('fs_type')}: {gb(r.get('fs_avail_kb'))} free of {gb(r.get('fs_size_kb'))}")
+    if "leases_live" in r:                      # the jobs using the cache (cvmfs.cache.alien.lease)
+        lines.append(f"- jobs using it: {r['leases_live']} live lease(s), {r.get('leases_stale', 0)} stale"
+                     + (f" ({r['clean_stale_leases_removed']} stale removed)" if r.get("clean_stale_leases_removed") else "")
+                     + (f"; waited {r['waited_s']} s" if "waited_s" in r else ""))
+        lines += [f"  - `{k[len('lease.'):]}`: {v}" for k, v in r.items() if k.startswith("lease.")]
     if "objects" in r:
         lines.append(f"- objects: {r['objects']} ({r.get('objects_bytes', 0) / 1e9:.1f} GB), "
                      f"{r.get('objects_not_mine', 0)} added by others")

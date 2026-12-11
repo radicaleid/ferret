@@ -91,6 +91,7 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         ferret_mount=str(cv["mount"] or "") == FERRET_MOUNT,
         cvmfs_repos=cv["repos"], mount_env=cv["mount_env"],
         cache=cv["cache"], alien=cv["alien"], local_lines=C.local_lines(cv), repo_lines=C.repo_lines(cv),
+        lease_dir=C.LEASE_DIR,                          # alien.lease: <cache>/.ferret/users/<run>.node<N>
         task_mount_retries=cv["task_mount_retries"],
         mount_timeout_s=cv["mount_timeout_s"],           # a mount try that hasn't started the script is stopped
         ram_plugin=C.RAM_PLUGIN,                        # cvmfs.cache.memory: the plugin in cvmfsexec's dist/
