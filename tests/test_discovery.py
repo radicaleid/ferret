@@ -58,10 +58,14 @@ def test_discovery_overrides_merge_into_the_profile(tmp_path, monkeypatch):
     dp = discovered_site_path("crux")
     dp.parent.mkdir(parents=True, exist_ok=True)
     dp.write_text(yaml.safe_dump({"queues": {"debug": {"max_walltime_min": 60}, "nosuch": {"max_nodes": 1}},
-                                  "storage": {"inode_quota": 1000000}}))
+                                  "storage": {"inode_quota": 1000000}, "node": {"smt": 2},
+                                  "cvmfs": {"cvmfsexec_ram_plugin": False, "cvmfsexec_checked": "/x/cvmfsexec",
+                                            "exe": "/not/a/discovered/setting"}}))
     s = load_site("crux")
     assert s["queues"]["debug"]["max_walltime_min"] == 60 and "nosuch" not in s["queues"]
-    assert s["storage"]["inode_quota"] == 1000000
+    assert s["storage"]["inode_quota"] == 1000000 and s["node"]["smt"] == 2
+    assert s["cvmfs"]["cvmfsexec_ram_plugin"] is False and s["cvmfs"]["cvmfsexec_checked"] == "/x/cvmfsexec"
+    assert s["cvmfs"]["exe"] != "/not/a/discovered/setting"                 # only discovery's own facts
     monkeypatch.setenv("FERRET_NO_DISCOVERED", "1")
     assert load_site("crux")["queues"]["debug"]["max_walltime_min"] != 60
 
@@ -205,3 +209,87 @@ def test_discovery_measures_local_storage_apptainer_and_the_cvmfs_download_path(
     assert "## The node's own storage" in md and "allow net networks = bridge" in md
     node = facts["hardware"]["local_storage"]
     assert any(p["path"] == "/dev/shm" and p["avail_kb"] is not None for p in node)
+
+
+@pytest.mark.parametrize("ram_plugin", [True, False])
+def test_discovery_records_smt_and_the_cvmfsexec_ram_plugin(tmp_path, ram_plugin):
+    """Two facts discovery recorded nowhere before: the hardware threads per core (node.smt in the
+    overrides) and whether the site's cvmfsexec has CVMFS's in-memory cache plugin (unpacked in a
+    scratch folder with `cvmfsexec -v`, then removed); with memory on, adopt warns when it has none."""
+    from helpers import fake_cvmfsexec
+
+    from ferret import cvmfs_config as C
+    from ferret import record as R
+    site = crux_site(tmp_path, tmpdir=str(tmp_path / "node_tmp"))
+    fake_cvmfsexec(site["cvmfs"]["exe"], ram_plugin=ram_plugin)
+    (tmp_path / "scratch").mkdir()
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-crux"))
+    res = subprocess.run(["bash", "-c", f". ./{R.SCRIPT} && cvmfsexec_plugins"], cwd=tmp_path / "run",
+                         capture_output=True, text=True, timeout=60,
+                         env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "scratch"), "HOME": str(tmp_path),
+                              "FERRET_RUN_DIR": str(tmp_path / "run")})
+    assert res.returncode == 0, res.stderr
+    assert not list((tmp_path / "scratch").iterdir())                      # the unpacked copy is gone
+    cx = discovery.cvmfsexec_facts(res.stdout)
+    assert cx["exe"] == site["cvmfs"]["exe"] and cx["exists"] and cx["unpack"] == "ok" and cx["version"] == "4.51"
+    assert cx["ram_plugin"] is ram_plugin and cx["plugins"] == (["cvmfs_cache_ram"] if ram_plugin else [])
+    # parsed with the node's lscpu and SMT setting, and into the overrides
+    info = tmp_path / "rec" / "jobinfo"
+    (info / "discovery").mkdir(parents=True)
+    (info / "discovery" / "cvmfsexec.txt").write_text(res.stdout)
+    (info / "discovery" / "cpu_settings.txt").write_text("smt=1\n")
+    (info / "nodes").mkdir()
+    (info / "nodes" / "x1000c0s0b0n0.txt").write_text(
+        "=== lscpu.txt ===\nSocket(s): 2\nCore(s) per socket: 64\nThread(s) per core: 2\nCPU(s): 256\n")
+    facts = discovery.parse(tmp_path / "rec", site)
+    assert facts["smt_threads_per_core"] == 2 and facts["cvmfsexec_ram_plugin"] is ram_plugin
+    o = facts["site_overrides"]
+    assert o["node"]["smt"] == 2 and o["node"]["cores"] == 128
+    assert o["cvmfs"] == {"cvmfsexec_ram_plugin": ram_plugin, "cvmfsexec_checked": site["cvmfs"]["exe"]}
+    md = discovery.to_markdown(facts)
+    assert "- SMT: 2 hardware thread(s) per core" in md and "## cvmfsexec" in md
+    assert ("in-memory cache plugin (cvmfs_cache_ram): yes" in md) is ram_plugin
+    # what the profile then says: a warning only when memory is on, the plugin is missing, same file
+    merged = copy.deepcopy(site)
+    merged["cvmfs"].update(o["cvmfs"])
+    merged["cvmfs"]["cache"]["memory"] = {"size": 4000}
+    lines = C.describe(C.resolve(merged))
+    assert any(line.startswith("WARNING: site discovery found no in-memory cache plugin") for line in lines) \
+        is (not ram_plugin)
+    merged["cvmfs"]["exe"] = str(tmp_path / "a_newer_cvmfsexec")            # since replaced: not known
+    assert C.resolve(merged)["ram_plugin_found"] is None
+
+
+def test_a_site_without_cvmfsexec(tmp_path):
+    """Perlmutter (the node's own /cvmfs, no cvmfs.exe): the collector says so, the fact stays null,
+    no cvmfs override is written; SMT comes from lscpu as anywhere."""
+    from ferret import record as R
+    site = copy.deepcopy(PM)
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-perlmutter"))
+    res = subprocess.run(["bash", "-c", f". ./{R.SCRIPT} && cvmfsexec_plugins"], cwd=tmp_path / "run",
+                         capture_output=True, text=True, timeout=60, check=False,
+                         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "FERRET_RUN_DIR": str(tmp_path / "run")})
+    assert res.returncode == 0 and res.stdout.strip() == "configured=no", res.stdout + res.stderr
+    info = tmp_path / "rec" / "jobinfo"
+    (info / "discovery").mkdir(parents=True)
+    (info / "discovery" / "cvmfsexec.txt").write_text(res.stdout)
+    (info / "discovery" / "cpu_settings.txt").write_text("smt=1\n")
+    (info / "nodes").mkdir()
+    (info / "nodes" / "nid001.txt").write_text("=== lscpu.txt ===\nSocket(s): 2\nCore(s) per socket: 64\n"
+                                               "Thread(s) per core: 2\n")
+    facts = discovery.parse(tmp_path / "rec", site)
+    assert facts["cvmfsexec"]["configured"] is False and facts["cvmfsexec"]["exe"] is None
+    assert facts["cvmfsexec_ram_plugin"] is None and "cvmfs" not in facts["site_overrides"]
+    assert facts["smt_threads_per_core"] == 2 and facts["site_overrides"]["node"]["smt"] == 2
+    assert "the node's own /cvmfs" in discovery.to_markdown(facts)
+
+
+def test_smt_off_and_unknown():
+    assert discovery.smt_threads_per_core({"threads_per_core": 1}, {"smt": "0"}) == 1
+    assert discovery.smt_threads_per_core({"threads_per_core": 2}, {"smt": "0"}) == 1     # forced off
+    assert discovery.smt_threads_per_core({}, {"smt": "n/a"}) is None
+    assert discovery.cvmfsexec_facts("exe=/x/cvmfsexec\nexists=yes size=10\nunpack=failed (tar:_bad_data)\n") \
+        ["ram_plugin"] is None
+    assert discovery.cvmfsexec_facts("") is None

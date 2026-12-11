@@ -161,8 +161,18 @@ def resolve(site: dict) -> dict:
         "alien": _alien(alien, mode),
     }
     cfg["cache"]["memory"] = _memory(cache.get("memory") or {}, mode, cfg["alien"])
+    cfg["ram_plugin_found"] = discovered_ram_plugin(site, cfg["exe"])
     _check_alien_apart(cfg)
     return cfg
+
+
+def discovered_ram_plugin(site: dict, exe: str | None) -> bool | None:
+    """What `site discover` found in this cvmfsexec: True / False when it checked the same file the
+    profile names now (cvmfs.cvmfsexec_checked), else None (not checked, or since replaced)."""
+    found, checked = _get(site, "cvmfsexec_ram_plugin"), _get(site, "cvmfsexec_checked")
+    if found is None or not exe or checked != exe:
+        return None
+    return bool(found)
 
 
 def _memory(memory: dict, mode: str, alien: dict) -> dict | None:
@@ -396,6 +406,9 @@ def describe(cfg: dict, n_task_per_node: int = 1) -> list[str]:
                  "in front of the disk cache above" if mem["over_disk"] else "instead of a disk cache")
         out.append(f"memory: {mem['size']}{' MB' if mem['size'].isdigit() else ' of RAM'} per {per} "
                    f"({n} per node), {front}; counts against the job's memory")
+        if cfg.get("ram_plugin_found") is False:
+            out.append(f"WARNING: site discovery found no in-memory cache plugin in {cfg['exe']}: the mount "
+                       "will stop; rebuild it with scripts/build_cvmfsexec.sh, or turn cvmfs.cache.memory off")
     if cfg["client"]:
         out.append("client: " + ", ".join(f"{k}={v}" for k, v in cfg["client"].items()))
     return out

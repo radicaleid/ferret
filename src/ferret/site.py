@@ -189,6 +189,10 @@ def _translate_cvmfs(data: dict, where: str) -> dict:
     return translate_layer(data, where)
 
 
+# the cvmfs: keys `site discover` writes (discovery.overrides): facts about the cvmfsexec file
+DISCOVERED_CVMFS_KEYS = ("cvmfsexec_ram_plugin", "cvmfsexec_checked")
+
+
 def discovered_site_path(name: str) -> Path:
     return configs.discovered_dir() / f"{name}.yaml"
 
@@ -287,7 +291,10 @@ def load_site(name: str, path: str | None = None, overlays: list[str | Path] | N
     dp = discovered_site_path(name)
     if not setting("NO_DISCOVERED") and dp.exists():
         ov = yaml.safe_load(dp.read_text()) or {}
-        ov = {k: v for k, v in ov.items() if k in ("queues", "node", "storage")}
+        ov = {k: v for k, v in ov.items() if k in ("queues", "node", "storage", "cvmfs")}
+        # from cvmfs: only what discovery found in the cvmfsexec, never a setting
+        if "cvmfs" in ov:
+            ov["cvmfs"] = {k: v for k, v in (ov["cvmfs"] or {}).items() if k in DISCOVERED_CVMFS_KEYS}
         # only known queues are updated: discovery may list queues the profile does not route to
         if "queues" in ov:
             ov["queues"] = {q: v for q, v in ov["queues"].items() if q in site.get("queues", {})}

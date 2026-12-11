@@ -150,7 +150,9 @@ def plan(script: str | Path, args: list[str] | None, site: dict, *, cwd: str | N
         cv = resolve_cvmfs(site)
         if call.batch and not batch_file and cv["exe"] and req.env.get("FERRET_CONTAINER") != "none":
             per_node = task_layout(job["resources"])[1]
-            req.notes += [f"cvmfs: {line}" for line in describe_cvmfs(cv, per_node)]
+            lines = describe_cvmfs(cv, per_node)
+            req.notes += [f"cvmfs: {line}" for line in lines if not line.startswith("WARNING: ")]
+            req.warnings += [f"cvmfs: {line[len('WARNING: '):]}" for line in lines if line.startswith("WARNING: ")]
         one_leader_per_node(job, req, call, site)   # after the command took the tasks per node
         if call.batch and not batch_file:          # Ferret's batch script: say where and how the script runs
             req.container = site_batch.describe_container(site, presets, req.env)
