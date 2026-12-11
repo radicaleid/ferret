@@ -281,6 +281,33 @@ cvmfs_download_path() {
 {% endif %}
 }
 
+# cvmfsexec.txt: what the site's cvmfsexec (cvmfs.exe) brings, as key=value lines: its version, and
+# whether its client package has CVMFS's in-memory cache plugin (ram_plugin=yes|no), which
+# cvmfs.cache.memory needs. The file self-extracts: a copy in a scratch folder is unpacked with
+# `cvmfsexec -v` (which mounts nothing), looked at and removed. The .info file that
+# scripts/build_cvmfsexec.sh writes beside it is read too (info_cache_plugins).
+cvmfsexec_plugins() {
+{% if cvmfs.exe %}
+    local exe="{{ cvmfs.exe }}" tmp out
+    echo "exe=$exe"
+    [ -f "$exe" ] || { echo "exists=no"; return 0; }
+    echo "exists=yes size=$(stat -c %s "$exe")"
+    [ -f "$exe.info" ] && echo "info_cache_plugins=$(sed -n 's/^cache_plugins=//p' "$exe.info" | head -n 1 | tr ' ' ',')"
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ferret_cvmfsexec.XXXXXX") || { echo "unpack=failed (no scratch folder)"; return 0; }
+    cp "$exe" "$tmp/cvmfsexec" && chmod u+x "$tmp/cvmfsexec"
+    if out=$(cd "$tmp" && _t ./cvmfsexec -v 2>&1); then
+        echo "unpack=ok version=$(printf '%s' "$out" | head -n 1 | tr -s ' ' '_')"
+        echo "plugins=$(ls "$tmp/.cvmfsexec/dist/usr/libexec/cvmfs/cache" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+        [ -x "$tmp/.cvmfsexec/dist/{{ cvmfs.ram_plugin }}" ] && echo "ram_plugin=yes" || echo "ram_plugin=no"
+    else
+        echo "unpack=failed ($(printf '%s' "$out" | tail -n 1 | tr -s ' ' '_'))"
+    fi
+    rm -rf "$tmp"
+{% else %}
+    echo "exe=none (no cvmfs.exe in the site profile)"
+{% endif %}
+}
+
 collect_discovery() {   # collect_discovery: site facts for planning (discovery jobs, host side)
     local d="$FERRET_INFO_DIR/discovery" q acct="{{ site.batch.get('account') or '' }}" me="${USER:-$(id -un)}"
     mkdir -p "$d"
@@ -320,6 +347,7 @@ collect_discovery() {   # collect_discovery: site facts for planning (discovery 
     local_storage > "$d/local_storage.txt" 2>&1
     apptainer_config > "$d/apptainer.txt" 2>&1
     cvmfs_download_path > "$d/cvmfs_download.txt" 2>&1
+    cvmfsexec_plugins > "$d/cvmfsexec.txt" 2>&1
     env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSW|KEY|COOKIE|CRED|AUTH)[^=]*)=.*/\1=***masked***/I' > "$d/env.txt"
     [ -s "$d/queues.err" ] || rm -f "$d/queues.err"
 }

@@ -37,18 +37,18 @@ ARCHIVE = "jobrecord.tgz"           # what the job stages out
 def _cvmfs_facts(site: dict) -> dict:
     """What the collectors need from the cvmfs: block: the cvmfsexec file, the shared cache root to
     count (base lustre), and the URLs to time: probe_urls plus the pinned server's atlas.cern.ch manifest."""
-    from .cvmfs_config import CvmfsSettingError, resolve
+    from .cvmfs_config import RAM_PLUGIN, CvmfsSettingError, resolve
     try:
         cv = resolve(site)
     except CvmfsSettingError:
-        return {"exe": None, "count_root": None, "probe_urls": []}
+        return {"exe": None, "count_root": None, "probe_urls": [], "ram_plugin": RAM_PLUGIN}
     urls = list(cv["probe_urls"])
     if cv["server_url"] and "@fqrn@" in cv["server_url"]:
         first = cv["server_url"].split(";")[0]          # a ";" list: its first server
         pinned = first.replace("@fqrn@", "atlas.cern.ch").rstrip("/") + "/.cvmfspublished"
         urls = [pinned] + [u for u in urls if u != pinned]
     return {"exe": cv["exe"], "count_root": cv["cache"]["lustre_root"] if cv["cache"]["base"] == "lustre" else None,
-            "probe_urls": urls}
+            "probe_urls": urls, "ram_plugin": RAM_PLUGIN}          # discovery: is the plugin in its dist/
 
 
 def collectors(site: dict, run_name: str, parts: list[str] | tuple[str, ...] = PARTS) -> str:

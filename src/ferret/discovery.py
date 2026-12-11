@@ -13,8 +13,10 @@ The result is
     discovery.md     a readable summary
     $FERRET_HOME/user/discovered/<site>.yaml   overrides that `load_site` merges into the profile:
         queues.<q>: max_walltime_min, min/max_nodes, max_running_user, max_queued_user, enabled
-        node (cores, threads, memory_gb, numa_domains), storage quota_tb/inode_quota (the PBS
-        server's default queue is reported, not used: the profile's default_queue is a choice)
+        node (cores, smt = hardware threads per core, memory_gb, numa_domains),
+        storage quota_tb/inode_quota, cvmfs.cvmfsexec_ram_plugin (with cvmfs.cvmfsexec_checked, the
+        file it was found in or not); the PBS server's default queue is reported, not used: the
+        profile's default_queue is a choice
 """
 from __future__ import annotations
 
@@ -218,9 +220,46 @@ def parse(root: Path, site: dict | None = None) -> dict:
         "local_storage": key_value_lines(_read(d / "local_storage.txt")),
         "apptainer": parse_apptainer(_read(d / "apptainer.txt")),
         "cvmfs_download": key_value_lines(_read(d / "cvmfs_download.txt")),
+        "cvmfsexec": cvmfsexec_facts(_read(d / "cvmfsexec.txt")),
     }
+    facts["smt_threads_per_core"] = smt_threads_per_core(first, facts["cpu_settings"])
+    facts["cvmfsexec_ram_plugin"] = (facts["cvmfsexec"] or {}).get("ram_plugin")
     facts["site_overrides"] = overrides(facts)
     return facts
+
+
+def smt_threads_per_core(hw: dict, cpu_settings: dict) -> int | None:
+    """Hardware threads per core the node offers: lscpu's 'Thread(s) per core' (it counts the
+    threads online, so 1 with SMT off), checked against /sys/devices/system/cpu/smt/active."""
+    tpc, active = hw.get("threads_per_core"), str(cpu_settings.get("smt", "")).strip()
+    if active == "0":                                    # SMT off (or forced off): one per core
+        return 1
+    return int(tpc) if isinstance(tpc, int) and tpc > 0 else None
+
+
+def cvmfsexec_facts(text: str) -> dict | None:
+    """discovery/cvmfsexec.txt -> {exe, exists, size, version, unpack, plugins, info_cache_plugins,
+    ram_plugin: True | False | None (not known: no file, or it did not unpack)}."""
+    if not text.strip():
+        return None
+    kv = {}
+    for line in text.splitlines():
+        m = re.match(r"^unpack=failed(?: \((.*)\))?$", line.strip())
+        if m:                                            # 'unpack=failed (<the last line>)'
+            kv["unpack"], kv["unpack_error"] = "failed", (m.group(1) or "").replace("_", " ")
+            continue
+        for word in line.split():
+            if "=" in word:
+                k, v = word.split("=", 1)
+                kv[k] = v
+    exe = kv.get("exe", "")
+    out = {"exe": exe.split(" ")[0] or None, "exists": kv.get("exists") == "yes" if "exists" in kv else None,
+           "size": _int(kv.get("size")), "version": (kv.get("version") or "").replace("_", " ") or None,
+           "unpack": kv.get("unpack"), "unpack_error": kv.get("unpack_error"),
+           "plugins": [p for p in (kv.get("plugins") or "").split(",") if p],
+           "info_cache_plugins": kv.get("info_cache_plugins"),
+           "ram_plugin": {"yes": True, "no": False}.get(kv.get("ram_plugin", ""))}
+    return out
 
 
 def overrides(f: dict) -> dict:
@@ -241,8 +280,15 @@ def overrides(f: dict) -> dict:
         node["memory_gb"] = int(hw["mem_total_gb"])
     if hw.get("numa_nodes"):
         node["numa_domains"] = int(hw["numa_nodes"])
+    if f.get("smt_threads_per_core"):                    # the profile's name: node.smt
+        node["smt"] = int(f["smt_threads_per_core"])
     if node:
         o["node"] = node
+    cx = f.get("cvmfsexec") or {}
+    if f.get("cvmfsexec_ram_plugin") is not None and cx.get("exe"):
+        # for cvmfs.cache.memory: the plugin is in this file's client, or not (adopt show / vet say so
+        # when memory is on and the profile still names the same file)
+        o["cvmfs"] = {"cvmfsexec_ram_plugin": bool(f["cvmfsexec_ram_plugin"]), "cvmfsexec_checked": cx["exe"]}
     st = {}
     ql = f.get("quota_lustre") or {}
     # project quota (Eagle), else group, else the user's own (NERSC scratch is a per-user quota)
@@ -269,6 +315,24 @@ def from_tgz(path: str | Path, site: dict | None = None) -> dict:
         roots = [Path(tmp)] + [x for x in Path(tmp).iterdir() if x.is_dir() and (x / "jobinfo").is_dir()]
         root = next((r for r in roots if (r / "jobinfo").is_dir()), Path(tmp))
         return parse(root, site)
+
+
+def _cvmfsexec_markdown(f: dict) -> list[str]:
+    """The site's cvmfsexec: version, cache plugins, and whether cvmfs.cache.memory can work with it."""
+    cx = f.get("cvmfsexec")
+    if not cx:
+        return []
+    ram = {True: "yes", False: "**no**: cvmfs.cache.memory needs a cvmfsexec rebuilt with it "
+                                "(scripts/build_cvmfsexec.sh)", None: "not known"}[f.get("cvmfsexec_ram_plugin")]
+    out = ["", "## cvmfsexec", "", f"- file: {cx.get('exe')} ({'found' if cx.get('exists') else 'not found'})"]
+    if cx.get("unpack") == "failed":
+        out.append(f"- did not unpack: {cx.get('unpack_error')}")
+    if cx.get("version"):
+        out.append(f"- version: {cx['version']}")
+    out += [f"- cache plugins: {', '.join(cx.get('plugins') or []) or 'none'}"
+            + (f" (its .info file: {cx['info_cache_plugins']})" if cx.get("info_cache_plugins") else ""),
+            f"- in-memory cache plugin (cvmfs_cache_ram): {ram}"]
+    return out
 
 
 def _tuning_markdown(f: dict) -> list[str]:
@@ -311,6 +375,8 @@ def to_markdown(f: dict) -> str:
               f"- this node: {hw.get('model')}, {hw.get('sockets')} x {hw.get('cores_per_socket')} cores, "
               f"{hw.get('threads_per_core')} threads/core, {hw.get('numa_nodes')} NUMA, {hw.get('mem_total_gb')} GB, "
               f"{hw.get('os')}, kernel {hw.get('kernel')}",
+              (f"- SMT: {f.get('smt_threads_per_core')} hardware thread(s) per core "
+               f"(smt/active = {(f.get('cpu_settings') or {}).get('smt', 'n/a')})"),
               f"- CPU settings: {f.get('cpu_settings')}", "", "## Storage and quotas", ""]
     for k, q in (f.get("quota_lustre") or {}).items():
         lines.append(f"- lfs quota {k} {q.get('id')}: {q.get('kbytes')} kB used / limit {q.get('kbytes_limit')}; "
@@ -322,6 +388,7 @@ def to_markdown(f: dict) -> str:
         lines.append(f"- this job: {ino.get('total')} inodes (run dir {ino.get('run_dir')}, cvmfsexec cache {ino.get('cvmfs_cache')})")
     if f.get("allocation_raw"):
         lines += ["", "## Allocation", "", "```", f["allocation_raw"][:1500], "```"]
+    lines += _cvmfsexec_markdown(f)
     lines += _tuning_markdown(f)
     lines += ["", "## Site overrides (merged into the site profile)", "", "```json",
               json.dumps(f.get("site_overrides"), indent=1), "```"]
