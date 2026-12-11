@@ -1,4 +1,4 @@
-"""ferret adopt show|render|submit|batch (alias ferry): your own scripts, unchanged, as GlobusIRI jobs."""
+"""ferret adopt show|render|submit|check|batch (alias ferry): your own scripts, unchanged, as GlobusIRI jobs."""
 from __future__ import annotations
 
 import argparse
@@ -108,6 +108,17 @@ def cmd_adopt_submit(args):
     return rc
 
 
+def cmd_adopt_check(args):
+    """The options of `adopt submit`, parsed and resolved, as JSON; nothing written or submitted."""
+    from ..adopt.check import add_error, check, exit_code
+    report = check(args, lambda: site_for(args, quiet=True))
+    if wrong := misplaced_options(args):          # as submit refuses them, check reports them
+        add_error(report, f"{' '.join(wrong)} after the script go to the script, not to Ferret; put "
+                          "Ferret's options before SCRIPT, or write `SCRIPT -- ARGS`")
+    print(json.dumps(report, indent=2, default=str))
+    return exit_code(report)
+
+
 def add_parsers(sub) -> None:
     adopt = sub.add_parser("adopt", aliases=["ferry"], help="submit the jobs your own sbatch/qsub script "
                            "submits, unchanged, through GlobusIRI")
@@ -119,7 +130,9 @@ def add_parsers(sub) -> None:
     sp.set_defaults(fn=cmd_adopt_batch)
     for action, fn, text in (("show", cmd_adopt_show, "run the script with sbatch/qsub stand-ins; list its jobs"),
                              ("render", cmd_adopt_render, "write one GlobusIRI bundle per job"),
-                             ("submit", cmd_adopt_submit, "render, then submit every job")):
+                             ("submit", cmd_adopt_submit, "render, then submit every job"),
+                             ("check", cmd_adopt_check, ("parse and resolve the options of `adopt submit` and "
+                              "print them as JSON (with SCRIPT: its jobs too); writes nothing, no GlobusIRI"))):
         sp = ad_sub.add_parser(action, help=text, description="Options go before SCRIPT; everything after "
                                "SCRIPT is passed to it.")
         _job_options(sp)
@@ -127,13 +140,15 @@ def add_parsers(sub) -> None:
             sp.add_argument("-o", "--out", help="bundles root (default $FERRET_BUNDLE_DIR); one dir per job")
             sp.add_argument("--record", action="store_true", help="the whole job record (scheduler, "
                             "environment, nodes, software, container, storage, timeline) = --output level=full")
-        if action == "submit":
+        if action in ("submit", "check"):         # check takes exactly what submit takes
             sp.add_argument("--dry-run", action="store_true", help="GlobusIRI job_submit --dry-run")
             sp.add_argument("--run-id", help="with one job: default <run name>-<UTC stamp>")
             sp.add_argument("--no-validate", action="store_true", help="skip GlobusIRI's pre-submit validation")
             sp.add_argument("-y", "--yes", action="store_true", help="submit even when there are warnings")
             keep_retrying_args(sp)
-        sp.add_argument("script", help="your submit script (or a batch script with #SBATCH/#PBS lines)")
+        sp.add_argument("script", nargs="?" if action == "check" else None,
+                        help="your submit script (or a batch script with #SBATCH/#PBS lines)"
+                        + ("; optional for check: without it, only the options are resolved" if action == "check" else ""))
         sp.add_argument("script_args", nargs=argparse.REMAINDER, help="its arguments (after `--` when "
                         "they look like Ferret's options)")
         # Ferret's own option names, to catch them typed after SCRIPT (misplaced_options)
