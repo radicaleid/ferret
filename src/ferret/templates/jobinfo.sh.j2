@@ -289,7 +289,7 @@ cvmfs_download_path() {
 cvmfsexec_plugins() {
 {% if cvmfs.exe %}
     local exe="{{ cvmfs.exe }}" tmp out
-    echo "exe=$exe"
+    echo "configured=yes exe=$exe"
     [ -f "$exe" ] || { echo "exists=no"; return 0; }
     echo "exists=yes size=$(stat -c %s "$exe")"
     [ -f "$exe.info" ] && echo "info_cache_plugins=$(sed -n 's/^cache_plugins=//p' "$exe.info" | head -n 1 | tr ' ' ',')"
@@ -304,7 +304,7 @@ cvmfsexec_plugins() {
     fi
     rm -rf "$tmp"
 {% else %}
-    echo "exe=none (no cvmfs.exe in the site profile)"
+    echo "configured=no"                  # no cvmfs.exe: the node's own /cvmfs (Perlmutter), nothing to look into
 {% endif %}
 }
 

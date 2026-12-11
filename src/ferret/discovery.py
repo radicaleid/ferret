@@ -238,8 +238,10 @@ def smt_threads_per_core(hw: dict, cpu_settings: dict) -> int | None:
 
 
 def cvmfsexec_facts(text: str) -> dict | None:
-    """discovery/cvmfsexec.txt -> {exe, exists, size, version, unpack, plugins, info_cache_plugins,
-    ram_plugin: True | False | None (not known: no file, or it did not unpack)}."""
+    """discovery/cvmfsexec.txt -> {configured, exe, exists, size, version, unpack, plugins,
+    info_cache_plugins, ram_plugin: True | False | None}. ram_plugin is None when it is not known
+    (the file is missing or did not unpack) and when the site has no cvmfsexec (configured: False,
+    e.g. Perlmutter's own /cvmfs, where cvmfs.cache.memory does not apply)."""
     if not text.strip():
         return None
     kv = {}
@@ -252,8 +254,9 @@ def cvmfsexec_facts(text: str) -> dict | None:
             if "=" in word:
                 k, v = word.split("=", 1)
                 kv[k] = v
-    exe = kv.get("exe", "")
-    out = {"exe": exe.split(" ")[0] or None, "exists": kv.get("exists") == "yes" if "exists" in kv else None,
+    configured = kv.get("configured") != "no"
+    exe = kv.get("exe", "") if configured else ""
+    out = {"configured": configured, "exe": exe or None, "exists": kv.get("exists") == "yes" if "exists" in kv else None,
            "size": _int(kv.get("size")), "version": (kv.get("version") or "").replace("_", " ") or None,
            "unpack": kv.get("unpack"), "unpack_error": kv.get("unpack_error"),
            "plugins": [p for p in (kv.get("plugins") or "").split(",") if p],
@@ -324,6 +327,9 @@ def _cvmfsexec_markdown(f: dict) -> list[str]:
         return []
     ram = {True: "yes", False: "**no**: cvmfs.cache.memory needs a cvmfsexec rebuilt with it "
                                 "(scripts/build_cvmfsexec.sh)", None: "not known"}[f.get("cvmfsexec_ram_plugin")]
+    if cx.get("configured") is False:
+        return ["", "## cvmfsexec", "", "- none: the site profile names no cvmfs.exe, so jobs use the node's own "
+                "/cvmfs; cvmfs.cache.memory (cvmfsexec's in-memory cache) does not apply there"]
     out = ["", "## cvmfsexec", "", f"- file: {cx.get('exe')} ({'found' if cx.get('exists') else 'not found'})"]
     if cx.get("unpack") == "failed":
         out.append(f"- did not unpack: {cx.get('unpack_error')}")

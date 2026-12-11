@@ -261,6 +261,31 @@ def test_discovery_records_smt_and_the_cvmfsexec_ram_plugin(tmp_path, ram_plugin
     assert C.resolve(merged)["ram_plugin_found"] is None
 
 
+def test_a_site_without_cvmfsexec(tmp_path):
+    """Perlmutter (the node's own /cvmfs, no cvmfs.exe): the collector says so, the fact stays null,
+    no cvmfs override is written; SMT comes from lscpu as anywhere."""
+    from ferret import record as R
+    site = copy.deepcopy(PM)
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-perlmutter"))
+    res = subprocess.run(["bash", "-c", f". ./{R.SCRIPT} && cvmfsexec_plugins"], cwd=tmp_path / "run",
+                         capture_output=True, text=True, timeout=60, check=False,
+                         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "FERRET_RUN_DIR": str(tmp_path / "run")})
+    assert res.returncode == 0 and res.stdout.strip() == "configured=no", res.stdout + res.stderr
+    info = tmp_path / "rec" / "jobinfo"
+    (info / "discovery").mkdir(parents=True)
+    (info / "discovery" / "cvmfsexec.txt").write_text(res.stdout)
+    (info / "discovery" / "cpu_settings.txt").write_text("smt=1\n")
+    (info / "nodes").mkdir()
+    (info / "nodes" / "nid001.txt").write_text("=== lscpu.txt ===\nSocket(s): 2\nCore(s) per socket: 64\n"
+                                               "Thread(s) per core: 2\n")
+    facts = discovery.parse(tmp_path / "rec", site)
+    assert facts["cvmfsexec"]["configured"] is False and facts["cvmfsexec"]["exe"] is None
+    assert facts["cvmfsexec_ram_plugin"] is None and "cvmfs" not in facts["site_overrides"]
+    assert facts["smt_threads_per_core"] == 2 and facts["site_overrides"]["node"]["smt"] == 2
+    assert "the node's own /cvmfs" in discovery.to_markdown(facts)
+
+
 def test_smt_off_and_unknown():
     assert discovery.smt_threads_per_core({"threads_per_core": 1}, {"smt": "0"}) == 1
     assert discovery.smt_threads_per_core({"threads_per_core": 2}, {"smt": "0"}) == 1     # forced off
