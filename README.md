@@ -73,7 +73,7 @@ submitting it.
 | group | commands |
 |---|---|
 | sites | `site discover [RUN]` (alias `sniff`), `site show` (alias `den`), `site status [--wait]`, `site paths` |
-| jobs | `adopt show/render/submit/batch SCRIPT [ARGS]` (alias `ferry`), `submit BUNDLE\|JOB.yaml`, `status RUN [--watch]`, `runs`, `record RUN`, `cancel RUN`, `fetch RUN` |
+| jobs | `adopt show/render/submit/check/batch SCRIPT [ARGS]` (alias `ferry`), `submit BUNDLE\|JOB.yaml`, `status RUN [--watch]`, `runs`, `record RUN`, `cancel RUN`, `fetch RUN` |
 | tokens | `auth refresh`, `auth status`, `auth cron show/install/status/run/remove` |
 | readiness | `vet` (alias `doctor`) |
 | CVMFS upkeep | `cvmfs alien setup/check/clean [--apply]`, `cvmfs alien report RUN` |
@@ -196,6 +196,12 @@ ferret status <run id> --watch
 ```
 
 Options go before the script, and everything after the script is passed to it.
+
+**Checking options without submitting: `adopt check`.** It takes exactly the options of `adopt submit`, through the same parser, merges them with the site profile, `user/config.yaml`, `--site-set` and GlobusIRI's local `sites.yaml` as `submit` does, and prints one JSON report on stdout: the options as given, the site (with the `--site-set` changes), the outputs, the results.tgz limits, the walltime stop, the setup lines, the container, each `--set` as the GlobusIRI key it becomes, and the CVMFS settings. With a script it also gives each job as `submit` would build it (resources under Ferret's and GlobusIRI's names, tasks, stop, notes, warnings); a driver script that calls `sbatch`/`qsub` itself is not run, so its jobs are left out (the report says so). No bundle is rendered, nothing is written and GlobusIRI is not contacted. Options that do not parse come back in the same JSON (`"ok": false`, `"errors": [...]`). Exit code 0 when it all resolves, 2 with errors, 5 when the warnings would stop `submit` (without `--yes`). `report_format` names the version of the report's keys.
+
+```bash
+ferret --site crux adopt check --set resources.n_node=2 --output level=full --stop-before 10m ./task.sh
+```
 
 **Three kinds of script.** Ferret decides by reading the script, and only a driver is ever run on this machine (`--mode` overrides the choice):
 

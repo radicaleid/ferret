@@ -9,9 +9,28 @@ from . import adopt_cmd, auth_cmd, config_cmd, cvmfs_cmd, runs_cmd, site_cmd, ve
 COMMAND_GROUPS = (config_cmd, site_cmd, adopt_cmd, runs_cmd, auth_cmd, vet_cmd, cvmfs_cmd)
 
 
+class UsageError(Exception):
+    """Options that do not parse, raised instead of argparse's exit while FerretParser.raise_errors
+    is on (main() turns it on for `adopt check`, which reports parse errors as JSON)."""
+
+    def __init__(self, parser: argparse.ArgumentParser, message: str):
+        super().__init__(message)
+        self.parser, self.message = parser, message
+
+
+class FerretParser(argparse.ArgumentParser):
+    """argparse's parser; its command parsers are of the same class (add_subparsers' default)."""
+    raise_errors = False
+
+    def error(self, message):
+        if FerretParser.raise_errors:
+            raise UsageError(self, message)
+        super().error(message)                     # usage and the message on stderr, exit 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     from ..provenance import describe as build_description
-    p = argparse.ArgumentParser(prog="ferret", description="Ferret: site discovery, job adoption, "
+    p = FerretParser(prog="ferret", description="Ferret: site discovery, job adoption, "
                                 "submission and monitoring on HPC through GlobusIRI.")
     p.add_argument("--version", action="version", version=build_description())
     p.add_argument("--site", default=None, help="site profile (default $FERRET_SITE, else `site:` in "
