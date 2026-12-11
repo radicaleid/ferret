@@ -149,6 +149,13 @@ cvmfs:
       upper_quota_mb: null
       group_writable: true         # write: true: umask 002, so production and our jobs share files
       if_unusable: refuse          # a missing or unusable cache stops the job (exit 89)
+      # While a job uses an alien cache, each of its nodes keeps a lease file in
+      # <cache>/.ferret/users/<run>.node<N>, so the upkeep's `clean --apply` and `setup` see the cache is
+      # in use (they refuse, or wait with --wait); `check` lists the leases. Jobs take no lock against
+      # each other. A lease is touched every refresh_min and is stale after `missed` refreshes did not come.
+      lease:
+        refresh_min: 5               # 0: no leases
+        missed: 3                    # stale after 3 x 5 = 15 minutes without a refresh
       group: null                  # upkeep setup: the folder's group (default: the parent folder's group)
       upkeep:
         queue: null                # default: the site's default queue

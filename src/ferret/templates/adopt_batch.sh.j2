@@ -169,9 +169,9 @@ CVMFS_JOB_ROOT="$CVMFS_ROOT/$CVMFS_JOB"
 export FERRET_CVMFS_JOB="$CVMFS_JOB"           # for the mount script (the RAM cache's socket folder)
 # whatever this node's leader leaves there goes when it exits (the areas are removed after each try too)
 {% if cache.memory %}
-trap 'rm -rf "$CVMFS_JOB_ROOT" "/tmp/ferret_cvmfs.$(id -u).$CVMFS_JOB" 2>/dev/null' EXIT
+trap '{% if cache.mode == 'alien' and alien.lease %}type lease_drop >/dev/null 2>&1 && lease_drop; {% endif %}rm -rf "$CVMFS_JOB_ROOT" "/tmp/ferret_cvmfs.$(id -u).$CVMFS_JOB" 2>/dev/null' EXIT
 {% else %}
-trap 'rm -rf "$CVMFS_JOB_ROOT" 2>/dev/null' EXIT
+trap '{% if cache.mode == 'alien' and alien.lease %}type lease_drop >/dev/null 2>&1 && lease_drop; {% endif %}rm -rf "$CVMFS_JOB_ROOT" 2>/dev/null' EXIT
 {% endif %}
 {% if cache.base not in ('job_tmp', 'node_local') %}
 # A shared root (base lustre or a path): the areas of a killed job stay there; node 0 removes your own
@@ -872,6 +872,46 @@ alien_usable() {        # <folder> <read|write> <cache name>: an alien cache thi
     fi
     log "cvmfs: alien cache '$3' $1 ($2)"
 }
+{% if cache.mode == 'alien' and alien.lease %}
+
+# ---- leases on the alien cache (cvmfs.cache.alien.lease) ------------------------------------------
+# While this node uses an alien cache, it keeps a lease file there, <cache>/.ferret/users/<run>.node<N>,
+# so the upkeep job's `clean --apply` and `setup` see that the cache is in use (they refuse, or wait
+# with --wait) and `check` lists it. The file says who holds it; its time is the last refresh: it is
+# touched every LEASE_REFRESH_S, and counts as stale LEASE_STALE_S after the last one (a killed job).
+# It goes when the mount ends and in this leader's exit trap. Jobs take no lock against each other:
+# CVMFS writes each object into txn/ and renames it into place.
+LEASE_REFRESH_S={{ alien.lease.refresh_s }}
+LEASE_STALE_S={{ alien.lease.stale_after_s }}
+LEASES=()
+LEASE_PID=""
+lease_take() {          # <cache folder> <cache name> <read|write>: leave this node's lease there
+    local users="$1/{{ lease_dir }}" f
+    f="$users/$(basename "$RUN_DIR").node$RANK"
+    if ! { mkdir -p "$users" 2>/dev/null && printf 'run=%s\njob=%s\nnode=%s\nhost=%s\nuser=%s\ncache=%s\naccess=%s\nstarted_epoch=%s\nrefresh_s=%s\nstale_after_s=%s\n' \
+            "$(basename "$RUN_DIR")" "$CVMFS_JOB" "$RANK" "$(hostname -s)" "$(id -un)" "$2" "$3" "$(date +%s)" \
+            "$LEASE_REFRESH_S" "$LEASE_STALE_S" > "$f" 2>/dev/null; }; then
+        log "WARNING: cannot leave a lease in $users (alien cache '$2'): its upkeep will not see this job; " \
+            "ferret cvmfs alien setup --cache $2 makes that folder for the group"
+        return 0
+    fi
+    LEASES+=("$f")
+    log "cvmfs: lease on the alien cache '$2': $f (refreshed every $LEASE_REFRESH_S s)"
+}
+lease_refresh_start() { # touch the leases every LEASE_REFRESH_S, in the background, until lease_drop
+    [ "${#LEASES[@]}" -gt 0 ] || return 0
+    ( trap 'exit 0' TERM
+      while sleep "$LEASE_REFRESH_S"; do touch "${LEASES[@]}" 2>/dev/null; done ) > /dev/null 2>&1 < /dev/null &
+    LEASE_PID=$!
+}
+lease_drop() {          # stop refreshing and remove this node's leases (after the mount; exit trap)
+    [ -n "$LEASE_PID" ] && kill_tree TERM "$LEASE_PID" 2>/dev/null
+    LEASE_PID=""
+    [ "${#LEASES[@]}" -gt 0 ] && rm -f "${LEASES[@]}" 2>/dev/null
+    LEASES=()
+    return 0
+}
+{% endif %}
 
 keep_mount_logs() {     # <cvmfsexec dir> <dest>: its small text files (CVMFS client logs), for results.tgz
     local f
@@ -986,6 +1026,13 @@ run_in_apptainer() {
 {% if alien.lower_dir %}
     alien_usable "{{ alien.lower_dir }}" read "{{ alien.lower }}" || return {{ job_exit.no_alien_cache }}
     add_bind "{{ alien.lower_dir }}"
+{% endif %}
+{% if alien.lease %}
+    lease_take "{{ alien.dir }}" "{{ alien.use }}" {{ 'write' if alien.write else 'read' }}
+{% if alien.lower_dir %}
+    lease_take "{{ alien.lower_dir }}" "{{ alien.lower }}" read
+{% endif %}
+    lease_refresh_start
 {% endif %}
 {% endif %}
 {% if cache.mode == 'task' and ferret_mount %}
@@ -1161,6 +1208,9 @@ else
     run_in_apptainer
 fi
 rc=$?
+{% if cache.mode == 'alien' and alien.lease %}
+lease_drop                                  # the mount has ended: the alien cache is no longer in use here
+{% endif %}
 # tasks the container never started (no mount, no image, ...) get this leader's code in done.txt
 [ "$rc" = 0 ] || note_missing_ends "$FIRST_TASK" "$LAST_TASK" "$rc"
 log "node $RANK: exit code $rc"

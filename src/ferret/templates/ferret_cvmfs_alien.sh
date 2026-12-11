@@ -19,10 +19,19 @@
 #   ALIEN_AGE_BY       clean: atime (last use) | mtime (when cached); default atime
 #   ALIEN_APPLY        clean: 1 = delete; otherwise only list what would be deleted
 #   ALIEN_LOCK_STALE_S setup, clean --apply: a lock older than this is taken over (default 3600)
+#   ALIEN_LEASE_STALE_S a job's lease (.ferret/users/<run>.node<N>) not refreshed for this long is
+#                      stale; used when the lease file does not say (default 900)
+#   ALIEN_WAIT         setup, clean --apply: 1 = wait for live leases to end instead of refusing
+#   ALIEN_WAIT_S       ... for at most this many seconds (default 0), checking every ALIEN_WAIT_POLL_S (60)
 #   ALIEN_REPORT       where the key=value report goes (default ./alien_report.txt)
 #   ALIEN_LIST         clean: the list of files (size<TAB>path), gzipped (default ./alien_clean_list.txt.gz)
 # Exit codes: 0 done, 2 refused (unsafe or not an alien cache; nothing changed), 3 another upkeep job
-# holds the lock, 4 check found problems, 1 other errors.
+# holds the lock, 4 check found problems, 5 busy (jobs hold live leases; nothing changed), 1 other errors.
+#
+# Jobs that use the cache leave a lease each (one per node, cvmfs.cache.alien.lease in the site
+# profile), touched every few minutes and removed when they end. `setup` and `clean --apply` refuse
+# while a live one is there (or wait, ALIEN_WAIT), `check` and `clean` list them, and `clean --apply`
+# removes stale ones (left by killed jobs).
 set -u
 umask 002                                   # files and folders it makes stay usable by the group
 
@@ -97,6 +106,61 @@ take_lock() {
     trap 'rm -rf "$LOCK"' EXIT
 }
 
+# ---- leases: the jobs using the cache ---------------------------------------------------------------
+# A job's node writes <cache>/.ferret/users/<run>.node<N> (key=value: run, job, node, host, user,
+# cache, access, started_epoch, refresh_s, stale_after_s) and touches it every refresh_s: the file's
+# time is its last refresh. Older than its stale_after_s, it was left by a job that was killed.
+LEASES_DIR="$DIR/.ferret/users"
+LIVE_LEASES=(); STALE_LEASES=()
+
+lease_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }    # lease_value <file> <key>
+
+scan_leases() {                              # fill LIVE_LEASES and STALE_LEASES (file paths)
+    LIVE_LEASES=(); STALE_LEASES=()
+    [ -d "$LEASES_DIR" ] || return 0
+    local f now stale_after mtime
+    now=$(date +%s)
+    for f in "$LEASES_DIR"/*; do
+        [ -f "$f" ] || continue
+        mtime=$(stat -c %Y "$f" 2>/dev/null) || continue          # removed meanwhile: its job ended
+        stale_after=$(lease_value "$f" stale_after_s)
+        [[ "$stale_after" =~ ^[0-9]+$ ]] || stale_after=${ALIEN_LEASE_STALE_S:-900}
+        if [ $((now - mtime)) -le "$stale_after" ]; then LIVE_LEASES+=("$f"); else STALE_LEASES+=("$f"); fi
+    done
+}
+
+report_leases() {                            # the leases in the report: counts, then one line each
+    local f now state
+    now=$(date +%s)
+    report leases_live "${#LIVE_LEASES[@]}"; report leases_stale "${#STALE_LEASES[@]}"
+    for f in "${LIVE_LEASES[@]}" "${STALE_LEASES[@]}"; do
+        state=live
+        for g in "${STALE_LEASES[@]}"; do [ "$g" = "$f" ] && state=stale; done
+        report "lease.${f##*/}" "$state, refreshed $((now - $(stat -c %Y "$f" 2>/dev/null || echo "$now"))) s ago; job $(lease_value "$f" job), host $(lease_value "$f" host), user $(lease_value "$f" user), $(lease_value "$f" access)"
+    done
+}
+
+lease_names() { local f; for f in "$@"; do printf '%s ' "${f##*/}"; done; }
+
+# setup and clean --apply: no live lease, or wait for them to end (ALIEN_WAIT), else refuse (busy)
+need_no_live_leases() {
+    scan_leases
+    if [ "${#LIVE_LEASES[@]}" -gt 0 ] && [ "${ALIEN_WAIT:-0}" = 1 ]; then
+        local start deadline
+        start=$(date +%s); deadline=$((start + ${ALIEN_WAIT_S:-0}))
+        say "waiting up to ${ALIEN_WAIT_S:-0} s for ${#LIVE_LEASES[@]} live lease(s): $(lease_names "${LIVE_LEASES[@]}")"
+        while [ "${#LIVE_LEASES[@]}" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; do
+            sleep "${ALIEN_WAIT_POLL_S:-60}"
+            scan_leases
+        done
+        report waited_s $(($(date +%s) - start))
+    fi
+    report_leases
+    if [ "${#LIVE_LEASES[@]}" -gt 0 ]; then
+        finish busy 5 "${#LIVE_LEASES[@]} job node(s) use the cache: $(lease_names "${LIVE_LEASES[@]}")(nothing changed; --wait waits for them)"
+    fi
+}
+
 # ---- check ----------------------------------------------------------------------------------------
 oldest_minutes() {                           # oldest_minutes <folder>: age of its oldest file, or empty
     local t
@@ -132,6 +196,9 @@ do_check() {
         report "${d}_files" "$(find "$DIR/$d" -type f 2>/dev/null | wc -l)"
         report "${d}_oldest_min" "$(oldest_minutes "$DIR/$d")"
     done
+    # the jobs using it now (live leases) and leases left by killed jobs (stale)
+    scan_leases
+    report_leases
     # can we write, and does the file system record access times (clean --age-by atime needs it)
     if [ "${ALIEN_WRITE_TEST:-1}" = 1 ] && [ -d "$DIR/txn" ]; then
         local probe
@@ -201,9 +268,13 @@ do_setup() {
     CREATED=0
     make_dir "$DIR" || finish error 1 "cannot create $DIR"
     take_lock
+    need_no_live_leases                       # an existing cache in use: refuse (or wait)
     local i
     for i in $(seq 0 255); do make_dir "$DIR/$(printf '%02x' "$i")" || finish error 1 "cannot create the layout"; done
     make_dir "$DIR/txn" && make_dir "$DIR/quarantaine" || finish error 1 "cannot create txn/ or quarantaine/"
+    # where jobs leave their leases: writable for the group, like the cache
+    make_dir "$DIR/.ferret" && make_dir "$LEASES_DIR" || finish error 1 "cannot create $LEASES_DIR"
+    chmod g+rwxs "$DIR/.ferret" "$LEASES_DIR" 2>/dev/null
     report setup_created_folders "$CREATED"
     if [ "${ALIEN_FIX_PERMS:-0}" = 1 ]; then         # only what is yours; production's files stay as they are
         local fixed
@@ -233,7 +304,15 @@ do_clean() {
     is_alien_cache || finish refused 2 "$DIR does not look like an alien cache (txn/ and 00..ff); nothing changed"
     local apply=${ALIEN_APPLY:-0} txn_age=${ALIEN_TXN_AGE_MIN:-120} max_age=${ALIEN_MAX_AGE_DAYS:-} by=${ALIEN_AGE_BY:-atime}
     case "$by" in atime|mtime) ;; *) finish refused 2 "ALIEN_AGE_BY is atime or mtime (got $by)" ;; esac
-    [ "$apply" = 1 ] && take_lock
+    if [ "$apply" = 1 ]; then
+        take_lock
+        need_no_live_leases                   # jobs use the cache: refuse (or wait)
+        # leases left by killed jobs: removed with the rest
+        report clean_stale_leases_removed "${#STALE_LEASES[@]}"
+        [ "${#STALE_LEASES[@]}" -gt 0 ] && rm -f "${STALE_LEASES[@]}"
+    else
+        scan_leases; report_leases            # list only: who uses it now
+    fi
     report clean_apply "$([ "$apply" = 1 ] && echo yes || echo 'no (list only)')"
     report clean_txn_age_min "$txn_age"; report clean_max_age_days "${max_age:-off}"; report clean_age_by "$by"
     : > "$LIST"

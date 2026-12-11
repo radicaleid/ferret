@@ -49,6 +49,11 @@ RAM_PLUGIN = "usr/libexec/cvmfs/cache/cvmfs_cache_ram"   # in cvmfsexec's dist/ 
 RAM_MIN_MB = 100                                  # the plugin's own minimum heap
 RAM_MAX_PERCENT = 80
 DEFAULT_MOUNT_TIMEOUT_S = 600                     # cvmfs.mount_timeout_s when the profile has none
+# cvmfs.cache.alien.lease: while a node uses an alien cache it keeps a lease file there,
+# <cache>/.ferret/users/<run>.node<N>, touched every refresh_min; it counts as stale once `missed`
+# refreshes in a row did not come (a killed job). The upkeep's clean --apply and setup see live leases.
+LEASE_DIR = ".ferret/users"                       # in the alien cache folder
+LEASE_DEFAULTS = {"refresh_min": 5, "missed": 3}
 _warned: set[str] = set()
 
 
@@ -220,6 +225,25 @@ def _check_alien_apart(cfg: dict) -> None:
                 f"{root}/cvmfs_alien_{name} or {os.path.dirname(root)}/cvmfs_alien_{name}, then run "
                 f"`ferret cvmfs alien setup --cache {name}`")
 
+def lease_settings(alien: dict) -> dict | None:
+    """cvmfs.cache.alien.lease -> {refresh_s, stale_after_s}, or None when off (refresh_min 0)."""
+    raw = alien.get("lease")
+    cfg = {**LEASE_DEFAULTS, **(raw if isinstance(raw, dict) else {})}
+    if raw is False:
+        return None
+    try:
+        refresh_min, missed = float(cfg["refresh_min"] or 0), int(cfg["missed"])
+    except (TypeError, ValueError):
+        raise CvmfsSettingError("cvmfs.cache.alien.lease: refresh_min is minutes (0: no leases), "
+                                "missed a whole number") from None
+    if refresh_min <= 0:
+        return None
+    if missed < 1:
+        raise CvmfsSettingError("cvmfs.cache.alien.lease.missed is 1 or more (refreshes missed before a lease is stale)")
+    refresh_s = max(int(refresh_min * 60), 1)
+    return {"refresh_s": refresh_s, "stale_after_s": refresh_s * missed}
+
+
 def _alien(alien: dict, mode: str) -> dict | None:
     """The alien cache settings: the folder in use, the read-only one below it, write, upper quota."""
     caches = {str(k): v for k, v in (alien.get("caches") or {}).items() if v}
@@ -228,7 +252,7 @@ def _alien(alien: dict, mode: str) -> dict | None:
     use = alien.get("use") or ("default" if "default" in caches else None)
     out = {"caches": caches, "use": use, "lower": alien.get("lower"), "write": bool(alien.get("write", False)),
            "upper_quota_mb": alien.get("upper_quota_mb"), "group_writable": alien.get("group_writable", True),
-           "if_unusable": alien.get("if_unusable") or "refuse"}
+           "if_unusable": alien.get("if_unusable") or "refuse", "lease": lease_settings(alien)}
     if mode != "alien":
         return out
     if not caches:
@@ -357,6 +381,9 @@ def describe(cfg: dict, n_task_per_node: int = 1) -> list[str]:
         how = ("read-only, a per-node cache in front of it" if not a["write"] else
                f"written, over {a['lower']} ({a['lower_dir']}) read-only" if a["lower_dir"] else "written")
         out.append(f"cache: alien {a['use']} = {a['dir']} ({how}); work areas in {c['base']}")
+        if lease := a.get("lease"):
+            out.append(f"lease: each node keeps .ferret/users/<run>.node<N> in the alien cache, touched every "
+                       f"{lease['refresh_s']} s (stale after {lease['stale_after_s']} s); upkeep setup and clean --apply refuse (or --wait) while it is live")
     else:
         each = "node" if c["mode"] == "node" else "task"
         n = 1 if each == "node" else max(1, n_task_per_node)

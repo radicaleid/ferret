@@ -51,7 +51,7 @@ def test_setup_makes_the_layout_group_writable_and_is_safe_to_repeat(tmp_path, a
     folder = area / "alien"
     code, rep, _ = run_script(tmp_path, "setup", folder)
     assert code == ALIEN.OK and rep["status"] == "ok", rep
-    assert rep["setup_created_folders"] == 259 and rep["layout_hex_dirs"] == "256/256"
+    assert rep["setup_created_folders"] == 260 and rep["layout_hex_dirs"] == "256/256"   # + .ferret/users
     assert rep["mode"] == 2775 and rep["setgid"] == "yes" and rep["group_writable"] == "yes" and rep["write"] == "yes"
     assert (folder / "ff").is_dir() and (folder / "txn").is_dir() and (folder / "quarantaine").is_dir()
     assert not (folder / ".ferret" / "lock").exists()                         # the lock goes with the job
@@ -153,11 +153,92 @@ def test_one_upkeep_job_at_a_time_and_a_stale_lock_is_taken_over(tmp_path, area)
     assert not lock.exists()
 
 
+def lease(folder, name, *, age_s=0, stale_after_s=900, job="7.crux", host="x1"):
+    """A job's lease, as the job script writes it (time = last refresh)."""
+    users = folder / ".ferret" / "users"
+    users.mkdir(parents=True, exist_ok=True)
+    f = users / name
+    f.write_text(f"run=r\njob={job}\nnode=0\nhost={host}\nuser=other\ncache=test\naccess=write\n"
+                 f"started_epoch={int(time.time())}\nrefresh_s=300\nstale_after_s={stale_after_s}\n")
+    t = time.time() - age_s
+    os.utime(f, (t, t))
+    return f
+
+
+def test_jobs_leases_stop_clean_apply_and_setup_but_not_listing(tmp_path, area):
+    """A live lease (a job's node using the cache) makes clean --apply and setup refuse (exit 5, busy,
+    nothing changed) and names it; list-only clean and check report it; a stale lease (a killed job)
+    does not count and clean --apply removes it."""
+    folder = area / "alien"
+    run_script(tmp_path, "setup", folder)
+    assert (folder / ".ferret" / "users").is_dir()
+    (folder / "txn" / "old").write_text("x")
+    aged(folder / "txn" / "old", minutes=300)
+    live = lease(folder, "run1.node0", age_s=60)
+    stale = lease(folder, "run0.node1", age_s=3600)
+    code, rep, _ = run_script(tmp_path, "clean", folder, apply=1)
+    assert code == ALIEN.BUSY and rep["status"] == "busy" and "run1.node0" in rep["reason"]
+    assert (folder / "txn" / "old").exists() and stale.exists()               # nothing changed
+    assert not (folder / ".ferret" / "lock").exists()                         # and the lock is given back
+    assert run_script(tmp_path, "setup", folder, fix_perms=1)[0] == ALIEN.BUSY
+    code, rep, _ = run_script(tmp_path, "check", folder)
+    assert code == ALIEN.OK and rep["leases_live"] == 1 and rep["leases_stale"] == 1
+    assert rep["lease.run1.node0"].startswith("live") and "job 7.crux" in rep["lease.run1.node0"]
+    assert rep["lease.run0.node1"].startswith("stale")
+    code, rep, _ = run_script(tmp_path, "clean", folder)                      # list only: never refused
+    assert code == ALIEN.OK and rep["leases_live"] == 1
+    live.unlink()                                                             # the job ended
+    code, rep, _ = run_script(tmp_path, "clean", folder, apply=1)
+    assert code == ALIEN.OK and rep["clean_stale_leases_removed"] == 1 and not stale.exists()
+    assert not (folder / "txn" / "old").exists()
+
+
+def test_wait_for_leases_to_end(tmp_path, area):
+    """With ALIEN_WAIT the job waits (polling) for live leases to end, then cleans; still busy when
+    they outlast the wait. A lease file without stale_after_s is judged by ALIEN_LEASE_STALE_S."""
+    folder = area / "alien"
+    run_script(tmp_path, "setup", folder)
+    live = lease(folder, "run1.node0")
+    gone = subprocess.Popen(["bash", "-c", f"sleep 2; rm -f {live}"])
+    code, rep, _ = run_script(tmp_path, "clean", folder, apply=1, wait=1, wait_s=30, wait_poll_s=1)
+    gone.wait()
+    assert code == ALIEN.OK and rep["leases_live"] == 0 and 1 <= rep["waited_s"] <= 30
+    lease(folder, "run2.node0")
+    code, rep, _ = run_script(tmp_path, "clean", folder, apply=1, wait=1, wait_s=2, wait_poll_s=1)
+    assert code == ALIEN.BUSY and rep["waited_s"] >= 2
+    f = lease(folder, "run2.node0", age_s=120)
+    f.write_text("run=r\n")                                                  # an older lease: no stale_after_s
+    os.utime(f, (time.time() - 120, time.time() - 120))
+    assert run_script(tmp_path, "clean", folder, apply=1, lease_stale_s=60)[0] == ALIEN.OK
+
+
+def test_wait_settings_and_the_busy_verdict(tmp_path):
+    """--wait [MIN] (default half the walltime) and the profile's lease settings reach the job; check
+    takes no --wait; a busy report is exit 1 for the command."""
+    site = test_site("crux")
+    site["cvmfs"]["cache"]["alien"].update({"dir": "/lus/eagle/projects/p/alien", "lease": {"refresh_min": 2, "missed": 4}})
+    up = cvmfs_alien.resolve(site, "clean", apply=True, wait=True, walltime="40m")
+    env = up.env()
+    assert env["ALIEN_WAIT"] == "1" and env["ALIEN_WAIT_S"] == "1200" and env["ALIEN_LEASE_STALE_S"] == "480"
+    assert cvmfs_alien.resolve(site, "setup", wait=True, wait_min=5.0).env()["ALIEN_WAIT_S"] == "300"
+    assert cvmfs_alien.resolve(site, "clean").env()["ALIEN_WAIT"] == "0"
+    with pytest.raises(cvmfs_alien.AlienError, match="--wait"):
+        cvmfs_alien.resolve(site, "check", wait=True)
+    assert cvmfs_alien.exit_code({"status": "busy"}) == ALIEN.BUSY
+    from ferret.cli.cvmfs_cmd import VERDICT_EXIT
+    from ferret.exitcodes import CLI
+    assert VERDICT_EXIT[ALIEN.BUSY] == CLI.FAILED
+    md = cvmfs_alien.to_markdown({"action": "clean", "status": "busy", "leases_live": 1, "leases_stale": 0,
+                                  "lease.r.node0": "live, refreshed 5 s ago; job 7, host x1, user u, write"})
+    assert "1 live lease(s)" in md and "`r.node0`" in md
+
+
 def test_the_script_and_exitcodes_agree():
     """The script's exit codes are ALIEN's (its header lists them; Python reads the verdict by name)."""
     text = SCRIPT.read_text()
     assert "Exit codes: 0 done, 2 refused" in text and "3 another upkeep job" in text and "4 check found problems" in text
-    assert (ALIEN.REFUSED, ALIEN.LOCKED, ALIEN.PROBLEMS) == (2, 3, 4)
+    assert "5 busy" in text
+    assert (ALIEN.REFUSED, ALIEN.LOCKED, ALIEN.PROBLEMS, ALIEN.BUSY) == (2, 3, 4, 5)
     assert cvmfs_alien.exit_code({"status": "locked"}) == ALIEN.LOCKED and cvmfs_alien.exit_code({}) == ALIEN.ERROR
 
 

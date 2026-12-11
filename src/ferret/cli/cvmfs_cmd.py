@@ -8,7 +8,7 @@ from .common import note, site_for
 
 # the job's verdict -> this command's exit code
 VERDICT_EXIT = {ALIEN.OK: CLI.OK, ALIEN.PROBLEMS: CLI.FAILED, ALIEN.LOCKED: CLI.FAILED,
-                ALIEN.REFUSED: CLI.USAGE, ALIEN.ERROR: CLI.FAILED}
+                ALIEN.BUSY: CLI.FAILED, ALIEN.REFUSED: CLI.USAGE, ALIEN.ERROR: CLI.FAILED}
 
 
 def out_root() -> Path:
@@ -24,6 +24,9 @@ def _options(args) -> dict:
     opts = {"dir": args.dir, "cache": args.cache, "queue": args.queue, "walltime": args.walltime}
     for name in names:
         opts[name] = getattr(args, name)
+    wait = getattr(args, "wait", None)          # --wait [MIN]: -1 when given without MIN
+    if wait is not None:
+        opts["wait"], opts["wait_min"] = True, (None if wait < 0 else wait)
     return opts
 
 
@@ -39,6 +42,10 @@ def cmd_alien(args):
     note(f"[ferret] alien cache {up.action}: {up.dir} (queue {up.queue or 'default'}, walltime {up.walltime})")
     if up.action == "clean" and not up.apply:
         note("[ferret] clean lists only; add --apply to remove the files it lists")
+        if up.wait:
+            note("[ferret] --wait applies to clean --apply only (a list changes nothing)")
+    if up.wait:
+        note(f"[ferret] the job waits up to {up.wait_s() // 60} min for jobs' live leases to end")
     if args.render_only:
         from ..env import bundle_dir
         bundle = A.job_bundle(site, up, bundle_dir(site.get("profile"), f"cvmfs-alien-{up.action}"))
@@ -67,6 +74,13 @@ def cmd_alien_report(args):
     return VERDICT_EXIT[A.exit_code(report)]
 
 
+def wait_args(sp) -> None:
+    """--wait [MIN] for setup and clean --apply: wait for jobs' live leases on the cache to end."""
+    sp.add_argument("--wait", nargs="?", const=-1.0, type=float, default=None, metavar="MIN",
+                    help="while jobs hold live leases on the cache, wait for them (at most MIN minutes; "
+                         "default half the walltime) instead of refusing")
+
+
 def add_parsers(sub) -> None:
     cv = sub.add_parser("cvmfs", help="CVMFS upkeep: the alien cache (setup, check, clean)")
     cv_sub = cv.add_subparsers(dest="cvmfs_cmd", required=True, metavar="WHAT")
@@ -88,6 +102,7 @@ def add_parsers(sub) -> None:
     sp.add_argument("--group", help="the folder's group (default: alien.group, else the parent folder's group)")
     sp.add_argument("--fix-perms", action="store_true", default=None,
                     help="also add group write and setgid to the folder and layout folders that are yours")
+    wait_args(sp)
     sp = al.add_parser("check", help="report the folder: permissions, layout, write test, leftovers, space")
     common(sp)
     sp.add_argument("--count", action="store_true", default=None, help="count every object, its size and age (slow)")
@@ -101,6 +116,7 @@ def add_parsers(sub) -> None:
                     help="also objects older than this many days (default upkeep.max_age_days: off)")
     sp.add_argument("--age-by", choices=("atime", "mtime"), help="age by last use (atime) or by when cached (mtime)")
     sp.add_argument("--apply", action="store_true", default=None, help="remove the files; without it, only list them")
+    wait_args(sp)
     sp = al.add_parser("report", help="read a finished upkeep run again (alien.json, alien.md)")
     sp.add_argument("run", help="the run id or run directory")
     sp.set_defaults(fn=cmd_alien_report)

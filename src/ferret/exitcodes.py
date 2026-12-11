@@ -60,3 +60,4 @@ class ALIEN(IntEnum):
     REFUSED = 2               # unsafe path, not an alien cache, bad setting: nothing changed
     LOCKED = 3                # another upkeep job holds the folder's lock
     PROBLEMS = 4              # check: the cache is not usable as it is (see the report's reason)
+    BUSY = 5                  # setup, clean --apply: jobs hold live leases on the cache; nothing changed

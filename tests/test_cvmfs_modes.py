@@ -225,6 +225,51 @@ def test_alien_mode_checks_the_cache_and_writes_it_group_writable(tmp_path):
     assert f"cvmfs: alien cache 'test' {tmp_path}/alien_test (write)" in res.stderr
 
 
+def test_alien_mode_leaves_a_lease_on_each_cache_while_it_mounts(tmp_path):
+    """Mode alien (job format 39): while the node mounts, it keeps a lease in each alien cache it uses
+    (<cache>/.ferret/users/<run>.node<N>, the lower one too), refreshed every refresh_min; the lease
+    goes when the mount ends. A cache where no lease can be left is a WARNING, not a failure."""
+    site = crux_site(tmp_path)
+    site["cvmfs"]["cache"].update(mode="alien")
+    site["cvmfs"]["cache"]["alien"].update(caches={"test": str(tmp_path / "alien_test"), "prod": str(tmp_path / "alien_prod")},
+                                           use="test", lower="prod", write=True,
+                                           lease={"refresh_min": 1 / 60, "missed": 3})   # 1 s, for the test
+    test, prod = _alien_cache(tmp_path / "alien_test"), _alien_cache(tmp_path / "alien_prod")
+    payload = (f"#!/bin/bash\nls {test}/.ferret/users {prod}/.ferret/users\ncat {test}/.ferret/users/*\n"
+               f"a=$(stat -c %Y {test}/.ferret/users/*); sleep 3; b=$(stat -c %Y {test}/.ferret/users/*)\n"
+               'echo "refreshed=$(( b > a ))"\n')
+    res, run_dir = _run(tmp_path, site, payload)
+    assert res.returncode == 0, res.stderr
+    name = f"{run_dir.name}.node0"
+    assert res.stdout.count(name) >= 2                                          # in both caches
+    assert "job=1234\n" in res.stdout and "access=write\n" in res.stdout and "stale_after_s=3\n" in res.stdout
+    assert "refreshed=1" in res.stdout
+    assert f"cvmfs: lease on the alien cache 'test': {test}/.ferret/users/{name}" in res.stderr
+    assert not list((test / ".ferret" / "users").iterdir()) and not list((prod / ".ferret" / "users").iterdir())
+    # no lease possible (here .ferret is a file): said, and the job runs as before
+    for f in (test / ".ferret", prod / ".ferret"):
+        shutil.rmtree(f)
+        f.write_text("not a folder")
+    res, _ = _run(tmp_path / "2", site)
+    assert res.returncode == 0 and "payload ran" in res.stdout
+    assert "WARNING: cannot leave a lease" in res.stderr and "its upkeep will not see this job" in res.stderr
+    # leases off: none written
+    (test / ".ferret").unlink()
+    site["cvmfs"]["cache"]["alien"]["lease"] = {"refresh_min": 0}
+    res, _ = _run(tmp_path / "3", site)
+    assert res.returncode == 0 and not (test / ".ferret").exists() and "cvmfs: lease" not in res.stderr
+
+
+def test_lease_settings():
+    assert C.lease_settings({}) == {"refresh_s": 300, "stale_after_s": 900}
+    assert C.lease_settings({"lease": {"refresh_min": 2, "missed": 2}}) == {"refresh_s": 120, "stale_after_s": 240}
+    assert C.lease_settings({"lease": {"refresh_min": 0}}) is None and C.lease_settings({"lease": False}) is None
+    with pytest.raises(C.CvmfsSettingError, match="missed"):
+        C.lease_settings({"lease": {"missed": 0}})
+    with pytest.raises(C.CvmfsSettingError, match="refresh_min"):
+        C.lease_settings({"lease": {"refresh_min": "often"}})
+
+
 def test_task_mode_gives_each_task_its_own_mount_and_retries_only_when_set(tmp_path):
     """Mode task: each task mounts /cvmfs itself in <root>/<job>/task<T>-<try>, removed when it ends. A
     mount that fails is retried inside the container only with task_mount_retries > 0; else the task

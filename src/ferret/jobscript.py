@@ -131,7 +131,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          (asetup builds on it): said when changed, WARNING when it dropped one of the job's proxyurls
 #   38     cvmfs.server_url / http_proxy from the config also go to config.d/<repo>.local for each
 #          repository (read last: the OSG config can't set them back); Crux names no server by default
-JOB_FORMAT = 38
+#   39     cvmfs.cache.alien.lease: each node using an alien cache keeps a lease file in
+#          <cache>/.ferret/users/<run>.node<N> (refreshed; removed at the end), seen by the upkeep
+JOB_FORMAT = 39
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.
