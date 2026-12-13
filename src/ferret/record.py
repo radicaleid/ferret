@@ -51,6 +51,49 @@ def _cvmfs_facts(site: dict) -> dict:
             "probe_urls": urls, "ram_plugin": RAM_PLUGIN}          # discovery: is the plugin in its dist/
 
 
+# The services whose IP families discovery probes (network_ip.probes): name -> where it comes from.
+NETWORK_TARGETS = (("frontier_server", "the first serverurl of network.frontier_server"),
+                   ("frontier_proxy", "the first proxyurl of network.frontier_server"),
+                   ("cvmfs_proxy", "cvmfs.http_proxy, else network.proxy"))
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def host_port(url: str) -> tuple[str, int] | None:
+    """'http://host:port/path' -> (host, port); the scheme's port when none is given; None if not a URL."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url.strip())
+        host, port = u.hostname, u.port or DEFAULT_PORTS.get(u.scheme)
+    except ValueError:
+        return None
+    return (host, int(port)) if host and port else None
+
+
+def network_targets(site: dict) -> list[dict]:
+    """The Frontier server and proxy and the CVMFS proxy, as {name, host, port}, from the site's
+    settings (with user/config.yaml); a setting that is missing or not a URL is left out."""
+    import re
+
+    from .cvmfs_config import CvmfsSettingError, resolve
+    net = site.get("network") or {}
+    frontier = str(net.get("frontier_server") or "")
+    urls = {"frontier_server": (re.findall(r"\(serverurl=([^)]+)\)", frontier) or [""])[0],
+            "frontier_proxy": (re.findall(r"\(proxyurl=([^)]+)\)", frontier) or [""])[0]}
+    try:
+        cvmfs_proxy = resolve(site).get("http_proxy") or ""
+    except CvmfsSettingError:
+        cvmfs_proxy = ""
+    # CVMFS_HTTP_PROXY: groups split by ';', alternatives by '|'; DIRECT means none
+    first = re.split(r"[;|]", cvmfs_proxy)[0].strip() if cvmfs_proxy else ""
+    urls["cvmfs_proxy"] = first if first and first.upper() != "DIRECT" else str(net.get("proxy") or "")
+    out = []
+    for name, _source in NETWORK_TARGETS:
+        hp = host_port(urls[name]) if urls[name] else None
+        if hp:
+            out.append({"name": name, "host": hp[0], "port": hp[1]})
+    return out
+
+
 def collectors(site: dict, run_name: str, parts: list[str] | tuple[str, ...] = PARTS) -> str:
     """The collector functions for a site (bash, to be sourced by a job script); `ferret_record`
     collects only `parts` (default: all; outputs.record_parts() for an adopted job)."""
@@ -61,6 +104,7 @@ def collectors(site: dict, run_name: str, parts: list[str] | tuple[str, ...] = P
     project_root = (site.get("storage") or {}).get("project_root") or "$FERRET_RUN_DIR"
     return env().get_template("jobinfo.sh.j2").render(site=site, sched=for_site(site), run_name=run_name,
                                                        project_root=project_root, cvmfs=_cvmfs_facts(site),
+                                                       net_targets=network_targets(site),
                                                        parts=[p for p in PARTS if p in parts])
 
 

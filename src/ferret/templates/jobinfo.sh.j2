@@ -308,6 +308,43 @@ cvmfsexec_plugins() {
 {% endif %}
 }
 
+# network_ip.txt: which IP families this node can use, and which the services jobs need resolve to
+# and connect over. Network errors read differently when a node has no IPv6 at all (a client given
+# an IPv6 address cannot connect: a setup issue, not a fault). Lines:
+#   family=4|6 address=yes|no route=yes|no        a global address / a default route of that family
+#   probe name= host= port= family=4|6 resolves=yes|no address=A connects=yes|no|n/a
+# The services: the Frontier server and proxy and the CVMFS proxy, from the site's settings. Each is
+# resolved per family (getent ahostsv4|ahostsv6) and connected to over TCP (5 s), the first address.
+network_ip() {
+    local fam
+    if ! command -v ip >/dev/null 2>&1; then
+        echo "ip_command=missing"
+    else
+        for fam in 4 6; do
+            echo "family=$fam address=$([ -n "$(ip -o -$fam addr show scope global 2>/dev/null)" ] && echo yes || echo no)" \
+                 "route=$([ -n "$(ip -$fam route show default 2>/dev/null)" ] && echo yes || echo no)"
+        done
+    fi
+{% for t in net_targets %}
+    probe_ip_families "{{ t.name }}" "{{ t.host }}" "{{ t.port }}"
+{% endfor %}
+}
+
+probe_ip_families() {   # probe_ip_families <name> <host> <port>: one probe line per family
+    local fam addr connects
+    for fam in 4 6; do
+        addr=$(getent "ahostsv$fam" "$2" 2>/dev/null | awk 'NR == 1 {print $1}')
+        if [ -z "$addr" ]; then
+            connects=n/a
+        elif timeout 5 bash -c "exec 3<>/dev/tcp/$addr/$3" 2>/dev/null; then
+            connects=yes
+        else
+            connects=no
+        fi
+        echo "probe name=$1 host=$2 port=$3 family=$fam resolves=$([ -n "$addr" ] && echo yes || echo no) address=${addr:--} connects=$connects"
+    done
+}
+
 collect_discovery() {   # collect_discovery: site facts for planning (discovery jobs, host side)
     local d="$FERRET_INFO_DIR/discovery" q acct="{{ site.batch.get('account') or '' }}" me="${USER:-$(id -un)}"
     mkdir -p "$d"
@@ -348,6 +385,7 @@ collect_discovery() {   # collect_discovery: site facts for planning (discovery 
     apptainer_config > "$d/apptainer.txt" 2>&1
     cvmfs_download_path > "$d/cvmfs_download.txt" 2>&1
     cvmfsexec_plugins > "$d/cvmfsexec.txt" 2>&1
+    network_ip > "$d/network_ip.txt" 2>&1
     env | sort | sed -E 's/^([^=]*(TOKEN|SECRET|PASSW|KEY|COOKIE|CRED|AUTH)[^=]*)=.*/\1=***masked***/I' > "$d/env.txt"
     [ -s "$d/queues.err" ] || rm -f "$d/queues.err"
 }
