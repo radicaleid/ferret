@@ -293,3 +293,73 @@ def test_smt_off_and_unknown():
     assert discovery.cvmfsexec_facts("exe=/x/cvmfsexec\nexists=yes size=10\nunpack=failed (tar:_bad_data)\n") \
         ["ram_plugin"] is None
     assert discovery.cvmfsexec_facts("") is None
+
+
+def test_network_targets_come_from_the_sites_settings():
+    """The Frontier server and proxy (first serverurl / proxyurl) and the CVMFS proxy (cvmfs.http_proxy,
+    else network.proxy), as host and port; a missing setting is left out."""
+    from ferret import record as R
+    site = copy.deepcopy(load_site("crux"))
+    site["network"]["frontier_server"] = ("(serverurl=http://v4f.example.org:6082/atlr)(serverurl=http://b.example.org/x)"
+                                          "(proxyurl=http://proxy.example.org:3128)(failovertoserver=no)")
+    site["network"]["proxy"] = "http://proxy.example.org:3128"
+    t = {x["name"]: (x["host"], x["port"]) for x in R.network_targets(site)}
+    assert t["frontier_server"] == ("v4f.example.org", 6082) and t["frontier_proxy"] == ("proxy.example.org", 3128)
+    assert t["cvmfs_proxy"] == ("proxy.example.org", 3128)
+    site["network"]["frontier_server"] = None
+    site["cvmfs"]["http_proxy"] = "http://squid.example.org:8000|http://other:1;DIRECT"
+    t = {x["name"]: (x["host"], x["port"]) for x in R.network_targets(site)}
+    assert t == {"cvmfs_proxy": ("squid.example.org", 8000)}
+    assert R.host_port("http://h/x") == ("h", 80) and R.host_port("not a url") is None
+
+
+def test_network_ip_collector_measures_families_and_probes(tmp_path):
+    """On the node: an address and a default route per family, then each service resolved per family
+    and connected to (here a listener on this machine, and a port nobody listens on)."""
+    import socket
+
+    from ferret import record as R
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    open_port = listener.getsockname()[1]
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    closed_port = closed.getsockname()[1]
+    closed.close()
+    site = copy.deepcopy(load_site("crux"))
+    site["network"]["frontier_server"] = (f"(serverurl=http://localhost:{open_port}/atlr)"
+                                          f"(proxyurl=http://localhost:{closed_port})")
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-crux"))
+    try:
+        res = subprocess.run(["bash", "-c", f". ./{R.SCRIPT} && network_ip"], cwd=tmp_path / "run", check=False,
+                             capture_output=True, text=True, timeout=120,
+                             env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "FERRET_RUN_DIR": str(tmp_path / "run")})
+    finally:
+        listener.close()
+    assert res.returncode == 0, res.stderr
+    n = discovery.network_ip_facts(res.stdout)
+    if "ip_command=missing" not in res.stdout:
+        assert isinstance(n["ipv4"], bool) and isinstance(n["ipv6_route"], bool)
+    probes = {(p["name"], p["family"]): p for p in n["probes"]}
+    server4, proxy4 = probes[("frontier_server", 4)], probes[("frontier_proxy", 4)]
+    assert server4["resolves"] and server4["address"] == "127.0.0.1" and server4["connects"] is True
+    assert proxy4["resolves"] and proxy4["connects"] is False
+    assert {p["family"] for p in n["probes"]} == {4, 6}
+
+
+def test_network_ip_facts_and_summary():
+    text = ("family=4 address=yes route=yes\nfamily=6 address=no route=no\n"
+            "probe name=frontier_server host=v4f.example.org port=6082 family=4 resolves=yes address=1.2.3.4 connects=no\n"
+            "probe name=frontier_server host=v4f.example.org port=6082 family=6 resolves=yes address=2605:9a00::1 connects=no\n"
+            "probe name=cvmfs_proxy host=p port=3128 family=6 resolves=no address=- connects=n/a\n")
+    n = discovery.network_ip_facts(text)
+    assert (n["ipv4"], n["ipv4_route"], n["ipv6"], n["ipv6_route"]) == (True, True, False, False)
+    assert n["probes"][1] == {"name": "frontier_server", "host": "v4f.example.org", "port": 6082, "family": 6,
+                              "resolves": True, "address": "2605:9a00::1", "connects": False}
+    assert n["probes"][2]["address"] is None and n["probes"][2]["connects"] is None
+    assert discovery.network_ip_facts("") is None
+    md = "\n".join(discovery._network_ip_markdown({"network_ip": n}))
+    assert "- IPv6: address **no**, default route **no**" in md and "no IPv6 here" in md
+    assert "| frontier_server | v4f.example.org:6082 | IPv6 | yes | 2605:9a00::1 | **no** |" in md

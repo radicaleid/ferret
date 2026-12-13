@@ -221,6 +221,7 @@ def parse(root: Path, site: dict | None = None) -> dict:
         "apptainer": parse_apptainer(_read(d / "apptainer.txt")),
         "cvmfs_download": key_value_lines(_read(d / "cvmfs_download.txt")),
         "cvmfsexec": cvmfsexec_facts(_read(d / "cvmfsexec.txt")),
+        "network_ip": network_ip_facts(_read(d / "network_ip.txt")),
     }
     facts["smt_threads_per_core"] = smt_threads_per_core(first, facts["cpu_settings"])
     facts["cvmfsexec_ram_plugin"] = (facts["cvmfsexec"] or {}).get("ram_plugin")
@@ -262,6 +263,27 @@ def cvmfsexec_facts(text: str) -> dict | None:
            "plugins": [p for p in (kv.get("plugins") or "").split(",") if p],
            "info_cache_plugins": kv.get("info_cache_plugins"),
            "ram_plugin": {"yes": True, "no": False}.get(kv.get("ram_plugin", ""))}
+    return out
+
+
+def network_ip_facts(text: str) -> dict | None:
+    """discovery/network_ip.txt -> {ipv4, ipv6, ipv4_route, ipv6_route: True | False | None,
+    probes: [{name, host, port, family, resolves, address, connects: True | False | None}]}.
+    None when the file is missing (an older discovery job); None per value when not measured."""
+    if not text.strip():
+        return None
+    yes = {"yes": True, "no": False}
+    out = {"ipv4": None, "ipv6": None, "ipv4_route": None, "ipv6_route": None, "probes": []}
+    for line in text.splitlines():
+        kv = dict(w.split("=", 1) for w in line.split() if "=" in w)
+        if line.startswith("family=") and kv.get("family") in ("4", "6"):
+            out[f"ipv{kv['family']}"] = yes.get(kv.get("address", ""))
+            out[f"ipv{kv['family']}_route"] = yes.get(kv.get("route", ""))
+        elif line.startswith("probe "):
+            out["probes"].append({"name": kv.get("name"), "host": kv.get("host"), "port": _int(kv.get("port")),
+                                  "family": _int(kv.get("family")), "resolves": yes.get(kv.get("resolves", "")),
+                                  "address": None if kv.get("address") in (None, "-") else kv["address"],
+                                  "connects": yes.get(kv.get("connects", ""))})
     return out
 
 
@@ -318,6 +340,27 @@ def from_tgz(path: str | Path, site: dict | None = None) -> dict:
         roots = [Path(tmp)] + [x for x in Path(tmp).iterdir() if x.is_dir() and (x / "jobinfo").is_dir()]
         root = next((r for r in roots if (r / "jobinfo").is_dir()), Path(tmp))
         return parse(root, site)
+
+
+def _network_ip_markdown(f: dict) -> list[str]:
+    """The node's IP families, and how the services jobs need resolve and connect per family."""
+    n = f.get("network_ip")
+    if not n:
+        return []
+    def word(v):
+        return {True: "yes", False: "**no**", None: "?"}[v]
+    out = ["", "## IP families (this node)", "",
+           f"- IPv4: address {word(n.get('ipv4'))}, default route {word(n.get('ipv4_route'))}",
+           f"- IPv6: address {word(n.get('ipv6'))}, default route {word(n.get('ipv6_route'))}"]
+    if n.get("ipv6") is False or n.get("ipv6_route") is False:
+        out.append("- no IPv6 here: a client given a service's IPv6 address cannot connect (a setup issue, "
+                   "e.g. Frontier without `preferipfamily=4`), and a retry does not help")
+    if n.get("probes"):
+        out += ["", "| service | host:port | family | resolves | address | connects |", "|---|---|---|---|---|---|"]
+        out += [f"| {p['name']} | {p['host']}:{p['port']} | IPv{p['family']} | {word(p['resolves'])} | "
+                f"{p.get('address') or '-'} | {word(p['connects']) if p['connects'] is not None else 'n/a'} |"
+                for p in n["probes"]]
+    return out
 
 
 def _cvmfsexec_markdown(f: dict) -> list[str]:
@@ -394,6 +437,7 @@ def to_markdown(f: dict) -> str:
         lines.append(f"- this job: {ino.get('total')} inodes (run dir {ino.get('run_dir')}, cvmfsexec cache {ino.get('cvmfs_cache')})")
     if f.get("allocation_raw"):
         lines += ["", "## Allocation", "", "```", f["allocation_raw"][:1500], "```"]
+    lines += _network_ip_markdown(f)
     lines += _cvmfsexec_markdown(f)
     lines += _tuning_markdown(f)
     lines += ["", "## Site overrides (merged into the site profile)", "", "```json",
