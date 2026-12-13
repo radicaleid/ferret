@@ -161,6 +161,50 @@ need_no_live_leases() {
     fi
 }
 
+# ---- space and inodes -----------------------------------------------------------------------------
+# Every cached object is one file, so a cache can run out of inodes (the file system's, or the Lustre
+# group's or user's file quota) before it runs out of space.
+
+# lfs_quota <g|u> <name> <mount> <who>: one `lfs quota` line, raw and as numbers. Its last 8 fields
+# are: kbytes quota limit grace files quota limit grace (a '*' marks a value over its quota; a long
+# file system name may be on a line of its own, so the fields are counted from the end). A hard limit
+# reached is a problem; 0 means no limit.
+lfs_quota() {
+    local raw t n used hard
+    raw=$(timeout 60 lfs quota -q -"$1" "$2" "$3" 2>/dev/null | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+    report "lfs_quota_$4" "$raw"
+    read -r -a t <<< "$raw"
+    n=${#t[@]}
+    [ "$n" -ge 8 ] || return 0
+    report "lfs_${4}_kb_used" "${t[n-8]%\*}";    report "lfs_${4}_kb_soft" "${t[n-7]}";    report "lfs_${4}_kb_hard" "${t[n-6]}"
+    report "lfs_${4}_files_used" "${t[n-4]%\*}"; report "lfs_${4}_files_soft" "${t[n-3]}"; report "lfs_${4}_files_hard" "${t[n-2]}"
+    used=${t[n-4]%\*}; hard=${t[n-2]}
+    if [[ "$used" =~ ^[0-9]+$ && "$hard" =~ ^[0-9]+$ ]] && [ "$hard" -gt 0 ] && [ "$used" -ge "$hard" ]; then
+        problems+=("the $4 file quota is full ($used of $hard files): no new object can be cached")
+    fi
+    used=${t[n-8]%\*}; hard=${t[n-6]}
+    if [[ "$used" =~ ^[0-9]+$ && "$hard" =~ ^[0-9]+$ ]] && [ "$hard" -gt 0 ] && [ "$used" -ge "$hard" ]; then
+        problems+=("the $4 space quota is full ($used of $hard kB)")
+    fi
+}
+
+# space_and_inodes: the file system's space and inodes, and the Lustre quotas (adds to `problems`)
+space_and_inodes() {
+    local size used avail inodes iused ifree
+    read -r size used avail < <(df -Pk "$DIR" | awk 'NR == 2 {print $2, $3, $4}')
+    report fs_size_kb "$size"; report fs_avail_kb "$avail"
+    report fs_type "$(df -PT "$DIR" | awk 'NR == 2 {print $2}')"
+    read -r inodes iused ifree < <(df -Pi "$DIR" | awk 'NR == 2 {print $2, $3, $4}')
+    report fs_inodes "$inodes"; report fs_inodes_used "$iused"; report fs_inodes_free "$ifree"
+    [ "$ifree" = 0 ] && [ "$inodes" != 0 ] && problems+=("no free inodes on the file system")
+    if command -v lfs >/dev/null 2>&1; then
+        local mnt
+        mnt=$(df -P "$DIR" | awk 'NR == 2 {print $6}')
+        lfs_quota g "$group" "$mnt" group
+        lfs_quota u "$(id -un)" "$mnt" user
+    fi
+}
+
 # ---- check ----------------------------------------------------------------------------------------
 oldest_minutes() {                           # oldest_minutes <folder>: age of its oldest file, or empty
     local t
@@ -215,16 +259,8 @@ do_check() {
             problems+=("cannot write into txn/")
         fi
     fi
-    # space: the file system and its quotas
-    read -r size used avail < <(df -Pk "$DIR" | awk 'NR == 2 {print $2, $3, $4}')
-    report fs_size_kb "$size"; report fs_avail_kb "$avail"
-    report fs_type "$(df -PT "$DIR" | awk 'NR == 2 {print $2}')"
-    if command -v lfs >/dev/null 2>&1; then
-        local mnt
-        mnt=$(df -P "$DIR" | awk 'NR == 2 {print $6}')
-        report lfs_quota_group "$(timeout 60 lfs quota -q -g "$group" "$mnt" 2>/dev/null | tr -s ' ' | head -n 1)"
-        report lfs_quota_user "$(timeout 60 lfs quota -q -u "$(id -un)" "$mnt" 2>/dev/null | tr -s ' ' | head -n 1)"
-    fi
+    # space and inodes: the file system and its quotas
+    space_and_inodes
     # everything counted (slow): objects, bytes, ages by last use and by when cached
     if [ "${ALIEN_COUNT:-0}" = 1 ]; then
         find "$DIR" -mindepth 2 -maxdepth 2 -path "$DIR/[0-9a-f][0-9a-f]/*" -type f -printf '%s %A@ %T@ %u\n' 2>/dev/null |

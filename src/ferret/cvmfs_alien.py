@@ -274,6 +274,23 @@ def exit_code(report: dict) -> int:
             "locked": ALIEN.LOCKED, "busy": ALIEN.BUSY}.get(str(report.get("status")), ALIEN.ERROR)
 
 
+def _inodes(free, total) -> str:
+    """'; inodes: F free of T (P % used)', or '' when df gave none (some file systems have no count)."""
+    if not isinstance(total, int) or total <= 0 or not isinstance(free, int):
+        return ""
+    return f"; inodes: {free:,} free of {total:,} ({100 * (total - free) / total:.0f} % used)"
+
+
+def _limit(r: dict, who: str, what: str, show) -> str:
+    """A quota's hard limit (else its soft one), shown with `show`, with the share used; 'no limit' at 0."""
+    hard, soft, used = (r.get(f"lfs_{who}_{what}_{k}") for k in ("hard", "soft", "used"))
+    limit = hard if isinstance(hard, int) and hard > 0 else soft if isinstance(soft, int) and soft > 0 else None
+    if limit is None:
+        return "no limit"
+    share = f" ({100 * used / limit:.0f} %)" if isinstance(used, int) else ""
+    return f"{show(limit)}{share}"
+
+
 def to_markdown(r: dict) -> str:
     """A short page: what was done, the verdict, then every reported value."""
     def gb(kb):
@@ -290,7 +307,12 @@ def to_markdown(r: dict) -> str:
         oldest = f" (oldest {r['txn_oldest_min']} min)" if r.get("txn_oldest_min") else ""
         lines.append(f"- leftovers: txn {r.get('txn_files', '?')} files{oldest}, "
                      f"quarantaine {r.get('quarantaine_files', '?')}")
-        lines.append(f"- file system {r.get('fs_type')}: {gb(r.get('fs_avail_kb'))} free of {gb(r.get('fs_size_kb'))}")
+        lines.append(f"- file system {r.get('fs_type')}: {gb(r.get('fs_avail_kb'))} free of {gb(r.get('fs_size_kb'))}"
+                     + _inodes(r.get("fs_inodes_free"), r.get("fs_inodes")))
+        for who in ("group", "user"):                # Lustre quotas: space, and files (one per object)
+            if f"lfs_{who}_files_used" in r:
+                lines.append(f"- {who} quota: space {gb(r.get(f'lfs_{who}_kb_used'))} of {_limit(r, who, 'kb', gb)}; "
+                             f"files {r[f'lfs_{who}_files_used']} of {_limit(r, who, 'files', str)}")
     if "leases_live" in r:                      # the jobs using the cache (cvmfs.cache.alien.lease)
         lines.append(f"- jobs using it: {r['leases_live']} live lease(s), {r.get('leases_stale', 0)} stale"
                      + (f" ({r['clean_stale_leases_removed']} stale removed)" if r.get("clean_stale_leases_removed") else "")
