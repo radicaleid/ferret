@@ -16,12 +16,13 @@ from ferret.exitcodes import ALIEN
 SCRIPT = configs.package_dir() / "templates" / cvmfs_alien.SCRIPT
 
 
-def run_script(tmp_path, action, folder, **env):
+def run_script(tmp_path, action, folder, bin_dir=None, **env):
     """Run the job script as the job does (ALIEN_* variables, in a run directory); returns
-    (exit code, report dict, stderr)."""
+    (exit code, report dict, stderr). bin_dir: stand-in commands put first on PATH (e.g. lfs)."""
     rundir = tmp_path / "run"
     rundir.mkdir(exist_ok=True)
-    variables = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "ALIEN_ACTION": action,
+    path = f"{bin_dir}:{os.environ['PATH']}" if bin_dir else os.environ["PATH"]
+    variables = {"PATH": path, "HOME": str(tmp_path / "home"), "ALIEN_ACTION": action,
                  "ALIEN_DIR": str(folder), **{f"ALIEN_{k.upper()}": str(v) for k, v in env.items()}}
     res = subprocess.run(["bash", str(SCRIPT)], cwd=rundir, env=variables, capture_output=True, text=True, timeout=120)
     return res.returncode, cvmfs_alien.parse_report((rundir / cvmfs_alien.REPORT).read_text()), res.stderr
@@ -231,6 +232,42 @@ def test_wait_settings_and_the_busy_verdict(tmp_path):
     md = cvmfs_alien.to_markdown({"action": "clean", "status": "busy", "leases_live": 1, "leases_stale": 0,
                                   "lease.r.node0": "live, refreshed 5 s ago; job 7, host x1, user u, write"})
     assert "1 live lease(s)" in md and "`r.node0`" in md
+
+
+def fake_lfs(tmp_path, group_line: str, user_line: str):
+    """A stand-in `lfs` that answers `lfs quota -q -g|-u NAME MNT` with the given output."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    lfs = bin_dir / "lfs"
+    lfs.write_text("#!/bin/bash\n[ \"$1\" = quota ] || exit 1\n"
+                   f"case \"$3\" in -g) printf '%s\\n' {group_line!r};; -u) printf '%s\\n' {user_line!r};; esac\n"
+                   .replace("'", "'"))
+    lfs.chmod(0o755)
+    return bin_dir
+
+
+def test_check_reports_inodes_and_the_quotas_files(tmp_path, area):
+    """check reports the file system's inodes and, from `lfs quota`, the group's and user's space and
+    file counts (each cached object is a file); a full hard file quota is a problem; a long file
+    system name on a line of its own and '*' (over quota) are read right."""
+    folder = area / "alien"
+    run_script(tmp_path, "setup", folder)
+    bin_dir = fake_lfs(tmp_path, "/lus/eagle 1048576 0 2097152 - 5000 9000 10000 -",
+                       "/lus/eagle\n 2048 0 0 - 12 0 0 -")
+    code, rep, err = run_script(tmp_path, "check", folder, bin_dir=bin_dir, write_test=0)
+    assert code == ALIEN.OK, (rep, err)
+    assert isinstance(rep["fs_inodes"], int) and isinstance(rep["fs_inodes_free"], int)
+    assert (rep["lfs_group_files_used"], rep["lfs_group_files_soft"], rep["lfs_group_files_hard"]) == (5000, 9000, 10000)
+    assert (rep["lfs_group_kb_used"], rep["lfs_group_kb_hard"]) == (1048576, 2097152)
+    assert (rep["lfs_user_files_used"], rep["lfs_user_files_hard"], rep["lfs_user_kb_used"]) == (12, 0, 2048)
+    md = cvmfs_alien.to_markdown(rep)
+    assert "inodes:" in md and "- group quota: space 1.0 GB of 2.0 GB (50 %); files 5000 of 10000 (50 %)" in md
+    assert "- user quota: space 0.0 GB of no limit; files 12 of no limit" in md
+    # the group's file quota full: a problem (exit 4), named
+    bin_dir = fake_lfs(tmp_path, "/lus/eagle 1048576 0 2097152 - 10000* 9000 10000 6d", "/lus/eagle 1 0 0 - 1 0 0 -")
+    code, rep, _ = run_script(tmp_path, "check", folder, bin_dir=bin_dir, write_test=0)
+    assert code == ALIEN.PROBLEMS and "the group file quota is full (10000 of 10000 files)" in rep["reason"]
+    assert rep["lfs_group_files_used"] == 10000
 
 
 def test_the_script_and_exitcodes_agree():
