@@ -638,10 +638,20 @@ def test_a_script_that_goes_to_its_own_folder_stays_in_the_tasks(tmp_path):
     assert not any(n.endswith("work/t.sh") for n in names)                      # the copy is not packed
 
 
-def test_a_task_that_wrote_nothing_in_its_folder_is_said(tmp_path):
-    """SCRIPT goes to the job's folder on purpose: each task says it wrote nothing in its own."""
+def test_a_task_that_wrote_nothing_in_its_folder_is_said_with_a_sign(tmp_path):
+    """A task that left nothing in its own folder gets a WARNING only with a sign that its script went
+    elsewhere: files appeared in the job's own folder (SCRIPT writes out/ there on purpose), or the
+    task failed. A script that only prints (its output is in its log, outside work/) gets none."""
     res, _ = _run(tmp_path, _crux_job(tmp_path, ["resources.n_task_per_node=2"]))
     assert res.returncode == 0, res.stderr
     for t in (0, 1):
         assert f"WARNING: task {t} wrote nothing in its own folder" in res.stderr
-    assert "$FERRET_TASK_DIR" in res.stderr
+    assert "and files appeared in the job's own folder (out/" in res.stderr and "$FERRET_TASK_DIR" in res.stderr
+    printing = '#!/bin/bash\necho "hello from $FERRET_TASK"\n[ "$FERRET_TASK" = "${FAIL_TASK:-none}" ] && exit 7\nexit 0\n'
+    res, _ = _run(tmp_path / "p", _crux_job(tmp_path / "p", ["resources.n_task_per_node=2"], script=printing))
+    assert res.returncode == 0 and "hello from 1" in res.stdout
+    assert "wrote nothing in its own folder" not in res.stderr
+    res, _ = _run(tmp_path / "f", _crux_job(tmp_path / "f", ["resources.n_task_per_node=2"], script=printing),
+                  FAIL_TASK="1")
+    assert "WARNING: task 1 wrote nothing in its own folder" in res.stderr and "and it failed (exit 7)" in res.stderr
+    assert "WARNING: task 0 wrote nothing" not in res.stderr

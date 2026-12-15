@@ -477,14 +477,34 @@ task_folders() {    # <task>: make the task's folder (and, tasks.dir=own, its wo
     done
     return 0                                                    # a link that failed is not the folder failing
 }
-wrote_nothing_here() {   # <task>: say so when the task left no file in its own folder but the links and
-    # the script's copy: its script most likely changed to another folder, which every task then
-    # shares (their files overwrite each other's), and results.tgz gets nothing from it
+new_in_job_folder() {    # the first file that appeared in the job's own folder while the tasks ran, if
+    # any: newer than this node's mark from just before its tasks started (not the job's start mark:
+    # the job's own uploaded files can be newer than that), outside the task folders and Ferret's
+    # scratch folder, and not one of Ferret's or GlobusIRI's own files (the names results.tgz leaves out)
+    local dir="${FERRET_RUN_DIR:-}" mark="${TASKS_MARK:-}"
+    [ -n "$dir" ] && [ -d "$dir" ] && [ -e "$mark" ] || return 0
+    find "$dir" -mindepth 1 \( -path "$dir/$SCRATCH_NAME" -o -path "$dir/$DIR_PREFIX*" \) -prune -o -type f \
+        -newer "$mark" {% for n in own_file_names %}! -name {{ n | tojson }} {% endfor %}-print -quit 2>/dev/null
+}
+wrote_nothing_here() {   # <task> <exit code>: a task that left no file in its own folder (but the links
+    # and the script's copy) most likely ran its script in another folder, which every task then shares
+    # (their files overwrite each other's) and from which results.tgz gets nothing. Said only with a
+    # sign of that, not for a script that only prints (its output is in its log, outside work/): the
+    # task failed, or files appeared in the job's own folder during the job.
     [ "$OWN_DIR" = 1 ] && [ -n "$TASK_WORK" ] && [ -d "$TASK_WORK" ] || return 0
     [ -n "$(find "$TASK_WORK" -mindepth 1 ! -type l ! -path "$TASK_WORK/$PAYLOAD_NAME" -print -quit 2>/dev/null)" ] && return 0
-    echo "[ferret batch] WARNING: task $1 wrote nothing in its own folder ($TASK_WORK): did its script" \
-         "change to another folder? Tasks that share one folder overwrite each other's files; to stay in" \
-         "the task's folder, use \$FERRET_TASK_DIR (e.g. cd \"\${FERRET_TASK_DIR:-\$(dirname \"\$0\")}\")" >&2
+    local sign elsewhere
+    elsewhere=$(new_in_job_folder)
+    if [ -n "$elsewhere" ]; then
+        sign="and files appeared in the job's own folder (${elsewhere#"${FERRET_RUN_DIR:-}"/}, ...)"
+    elif [ "$2" != 0 ]; then
+        sign="and it failed (exit $2)"
+    else
+        return 0
+    fi
+    echo "[ferret batch] WARNING: task $1 wrote nothing in its own folder ($TASK_WORK) $sign: did its" \
+         "script change to another folder? Tasks that share one folder overwrite each other's files; to stay" \
+         "in the task's folder, use \$FERRET_TASK_DIR (e.g. cd \"\${FERRET_TASK_DIR:-\$(dirname \"\$0\")}\")" >&2
 }
 show_log() {        # <task> <log> <pid>: the log, as it grows, on the job's output (with the task's
     # number when the job has several); ends once the task (pid) has ended. Ignores the walltime
@@ -541,7 +561,7 @@ start_task() {      # <local number>: one task in the background
         fi
         rm -f "$PID_DIR/task.$task"
         rm -rf "$TMPDIR" 2>/dev/null
-        wrote_nothing_here "$task"
+        wrote_nothing_here "$task" "$rc"
         echo "$task $rc" >> "$DONE_FILE"
         exit "$rc"
     ) &
@@ -549,6 +569,8 @@ start_task() {      # <local number>: one task in the background
 }
 SETSID=""; command -v setsid >/dev/null 2>&1 && SETSID=setsid
 PID_DIR="${DONE_FILE%/*}/task_pids"; mkdir -p "$PID_DIR"
+# files in the job's own folder newer than this were written while this node's tasks ran (wrote_nothing_here)
+TASKS_MARK="${DONE_FILE%/*}/tasks_start.$FIRST_TASK"; touch "$TASKS_MARK" 2>/dev/null
 # walltime_stop: at STOP_AT, send STOP_SIGNAL to every task of this node and all it started, note
 # the stop in the job record (jobinfo/stop.txt), and SIGKILL what is left STOP_GRACE_S later. The
 # rest of the walltime goes to the end of the job: codes, record, archives, then GlobusIRI's download.
