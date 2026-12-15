@@ -55,7 +55,7 @@ catalog:
   log.cvmfs_server: {where: facility, what: "just before /cvmfs is mounted, inside the container (the job's first mount only): each repository's .cvmfspublished from the pinned cvmfs.server_url, through the CVMFS proxy or DIRECT, as the client asks (HTTP code, time, and curl's exit code and message when it fails; the line says where it ran)"}
   log.mount_debug:  {where: facility, what: "when /cvmfs fails to mount (Crux): cvmfsexec_logs/, context.txt, a bash -x try, CVMFS server checks"}
   scratch.keep:     {where: facility, what: "keep .ferret/ at the end: never | on_failure | always"}
-  tasks.dir:        {where: facility, what: "several tasks: own (each runs in task_<N>/work/, with links to the starting files) | shared (all in the working directory); each logs to task_<N>/script.log (tasks: in outputs.yaml)"}
+  tasks.dir:        {where: facility, what: "several tasks: own (each runs in task_<N>/work/, with links to the starting files and its own copy of the script) | shared (all in the working directory); each logs to task_<N>/script.log (tasks: in outputs.yaml)"}
   tasks.folder:     {where: facility, what: "each task's folder name before its number (task_; tasks: in outputs.yaml)"}
   tasks.width:      {where: facility, what: "digits of the task number in its folder name, zero-padded (0: none; 3: inst_007)"}
   tasks.log:        {where: facility, what: "each task's log file in its folder: the script's stdout and stderr (script.log)"}

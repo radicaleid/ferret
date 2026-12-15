@@ -484,7 +484,7 @@ def test_task_folders_and_logs(tmp_path, monkeypatch):
         assert (d / "log.EVNTtoHITS").read_text() == f"task {t}\n"
         assert (d / "copy.txt").read_text() == "shared input\n" and (d / "input.txt").is_symlink()
         assert (d / "where.txt").read_text().strip() == str(d)
-        assert (d / "t.sh").is_symlink()
+        assert (d / "t.sh").is_file() and not (d / "t.sh").is_symlink()    # the script: a copy (12-15)
         for name in ("task_0", ".ferret", "ferret_label.pl", "ferret_record.sh"):   # not linked (no_links)
             assert not (d / name).exists()
     assert not (run / "log.EVNTtoHITS").exists()
@@ -603,3 +603,55 @@ def test_the_walltime_stop(tmp_path):
     assert codes == ["", "0 138", "1 137"]
 
 
+
+
+SELF_DIR_SCRIPT = '''#!/bin/bash
+cd "$(dirname "$(readlink -f "$0")")"     # as ATLAS test scripts do: go to the script's own folder
+pwd -P > where.txt
+cat input.txt > copy.txt
+'''
+
+
+def test_a_script_that_goes_to_its_own_folder_stays_in_the_tasks(tmp_path):
+    """Each task runs its own copy of the script (12-10, 12-15: tasks of a script that went to its
+    own folder, followed through the link, all ran in the job's folder: 'Text file busy'); the
+    inputs stay links; the copy is not packed into results.tgz."""
+    wf = workflow(tmp_path)
+    (wf / "t.sh").write_text(SELF_DIR_SCRIPT)
+    (wf / "input.txt").write_text("shared input\n")
+    jobs, _ = adopt.plan(wf / "t.sh", [], CRUX, presets=["none"], container=adopt.Container("none"),
+                         sets=["resources.n_task_per_node=2"], placement=adopt.Placement(upload_dir=wf))
+    res, _ = _run(tmp_path, jobs[0])
+    assert res.returncode == 0, res.stderr
+    run = tmp_path / "run0"
+    for t in (0, 1):
+        work = run / f"task_{t}" / "work"
+        assert (work / "where.txt").read_text().strip() == str(work.resolve())
+        assert (work / "t.sh").is_file() and not (work / "t.sh").is_symlink()
+        assert (work / "input.txt").is_symlink() and (work / "copy.txt").read_text() == "shared input\n"
+    assert not (run / "where.txt").exists()
+    assert "wrote nothing in its own folder" not in res.stderr
+    import tarfile
+    with tarfile.open(run / "results.tgz") as tgz:
+        names = tgz.getnames()
+    assert any(n.endswith("task_0/work/where.txt") for n in names)
+    assert not any(n.endswith("work/t.sh") for n in names)                      # the copy is not packed
+
+
+def test_a_task_that_wrote_nothing_in_its_folder_is_said_with_a_sign(tmp_path):
+    """A task that left nothing in its own folder gets a WARNING only with a sign that its script went
+    elsewhere: files appeared in the job's own folder (SCRIPT writes out/ there on purpose), or the
+    task failed. A script that only prints (its output is in its log, outside work/) gets none."""
+    res, _ = _run(tmp_path, _crux_job(tmp_path, ["resources.n_task_per_node=2"]))
+    assert res.returncode == 0, res.stderr
+    for t in (0, 1):
+        assert f"WARNING: task {t} wrote nothing in its own folder" in res.stderr
+    assert "and files appeared in the job's own folder (out/" in res.stderr and "$FERRET_TASK_DIR" in res.stderr
+    printing = '#!/bin/bash\necho "hello from $FERRET_TASK"\n[ "$FERRET_TASK" = "${FAIL_TASK:-none}" ] && exit 7\nexit 0\n'
+    res, _ = _run(tmp_path / "p", _crux_job(tmp_path / "p", ["resources.n_task_per_node=2"], script=printing))
+    assert res.returncode == 0 and "hello from 1" in res.stdout
+    assert "wrote nothing in its own folder" not in res.stderr
+    res, _ = _run(tmp_path / "f", _crux_job(tmp_path / "f", ["resources.n_task_per_node=2"], script=printing),
+                  FAIL_TASK="1")
+    assert "WARNING: task 1 wrote nothing in its own folder" in res.stderr and "and it failed (exit 7)" in res.stderr
+    assert "WARNING: task 0 wrote nothing" not in res.stderr

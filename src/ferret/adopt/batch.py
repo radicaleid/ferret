@@ -14,7 +14,7 @@ import shlex
 from pathlib import Path
 
 from .. import __version__
-from ..jobscript import SCRATCH_DIR, TASK_SEP
+from ..jobscript import RESULTS_ALWAYS_EXCLUDED, SCRATCH_DIR, TASK_SEP
 from .options import has_directives
 
 SUFFIX = {"slurm": "sbatch", "pbs": "qsub"}
@@ -118,6 +118,8 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         task_own_dir=out.get("tasks.dir", "own") == "own",
         tasks=O.task_settings(out=out),
         scratch_dir=SCRATCH_DIR,
+        # Ferret's and GlobusIRI's own files in the job folder (not a sign a task's script wrote there)
+        own_file_names=[p for p in RESULTS_ALWAYS_EXCLUDED if "/" not in p],
         tmpdir=sw.get("tmpdir") or DEFAULT_TMPDIR,      # when the job's TMPDIR is not usable in a container
         job_cgroup=sw.get("job_cgroup"),                # the job's memory cgroup on a node (record.nodes)
         launch_paths=list(sw.get("launch_paths") or []),
