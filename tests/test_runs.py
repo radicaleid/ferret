@@ -772,11 +772,13 @@ def test_the_watch_display(tmp_path, monkeypatch):
     tmp_path = base / "3"
     tmp_path.mkdir()
     d, out, stream = _display(tmp_path, heartbeat=3)
-    views = {"a": _v("a", "ALCF_CRUX", "queued", created_at="2026-11-26T17:00:00+00:00"), "b": _v("b", "ALCF_CRUX")}
+    views = {"a": _v("a", "ALCF_CRUX", "submitted", job_id="7", created_at="2026-11-26T17:00:00+00:00"),
+             "b": _v("b", "ALCF_CRUX"), "c": _v("c", "ALCF_CRUX", "queued")}     # c: no scheduler job yet
     for _ in range(4):
         d.on_pass(views)
     beats = [line for line in stream.getvalue().splitlines() if "passes every" in line]
-    assert len(beats) == 1 and "crux 1 queued · 1 running (oldest waiting" in beats[0] and "0 ended so far" in beats[0]
+    assert len(beats) == 1 and "crux 1 running · 1 queued (oldest waiting" in beats[0], beats
+    assert "· 1 submitting" in beats[0] and "0 ended so far" in beats[0]
     # ---- watch heartbeat shows the measured pass gap
     # GlobusIRI's daemon waits --poll after a pass ends; a pass over many runs (results downloads,
     # ALCF's 5 requests/s) can take minutes. The heartbeat said "next pass 60 s" while passes came
@@ -898,3 +900,55 @@ def test_the_watch_says_how_long_each_job_has_been_running(tmp_path):
     display.last_running_report -= 10 ** 6
     display.on_pass({"b": _v("b", "ALCF_CRUX", job_id="102")})
     assert "running (" not in stream.getvalue()
+
+
+def test_the_watch_counts_by_queue_against_the_per_user_limits(tmp_path):
+    """With queues (cli/runs_cmd.queue_namer): the heartbeat counts each queue's running, queued and
+    submitting runs, as n/limit where the site profile sets a per-user limit, and says when the queued
+    count is at it; the running list adds queued jobs with how long they have waited; a change line
+    names the queue, and queued -> running says how long the job waited."""
+    from ferret import watchview
+    queue_of = {"a": "debug", "b": "debug", "c": "workq-route", "d": "workq-route", "e": "workq-route"}
+    limits = {"debug": {"max_running_user": 1, "max_queued_user": 1}}
+    d, out, stream = _display(tmp_path, heartbeat=2, running_every_s=1,
+                              queue_of=lambda v: queue_of[v["run_id"]],
+                              queue_limits=lambda site, q: limits.get(q, {}))
+    t0 = "2026-12-15T12:00:00+00:00"
+    views = {"a": _v("a", "ALCF_CRUX", job_id="1", created_at=t0),
+             "b": _v("b", "ALCF_CRUX", "submitted", job_id="2", created_at=t0),
+             "c": _v("c", "ALCF_CRUX", job_id="3", created_at=t0),
+             "d": _v("d", "ALCF_CRUX", "submitted", job_id="4", created_at=t0),
+             "e": _v("e", "ALCF_CRUX", "queued", created_at=t0)}                   # no scheduler job yet
+    d.on_pass(views)
+    d.on_pass(views)
+    beat = [line for line in stream.getvalue().splitlines() if "passes every" in line][0]
+    assert ("crux debug 1/1 running · 1/1 queued (oldest waiting" in beat
+            and ", at the per-user limit · workq-route 1 running · 1 queued (oldest waiting" in beat
+            and "· 1 submitting │ 0 ended so far" in beat), beat
+    d.running_since["b"] = d.running_since["a"]
+    lines = d.running_lines()
+    assert lines[0].endswith("running (2), queued (2):")
+    assert "      crux debug: 1/1 running · 1/1 queued, at the per-user limit" in lines
+    assert "      crux workq-route: 1 running · 1 queued" in lines
+    assert any(line.strip().startswith("b ") and "queued " in line and "(job 2)" in line for line in lines)
+    assert not any(line.strip().startswith("e ") for line in lines)                 # submitting: not listed
+    views["b"] = _v("b", "ALCF_CRUX", job_id="2", created_at=t0)
+    d.on_pass(views)
+    change = [line for line in stream.getvalue().splitlines() if "submitted -> running" in line][0]
+    assert "debug      b" in change and "(job 2, waited " in change
+
+
+def test_queue_namer_reads_the_job_file_then_the_site_default(tmp_path):
+    from ferret.cli.runs_cmd import queue_namer
+    (tmp_path / "r1").mkdir()
+    (tmp_path / "r1" / "job.yaml").write_text("resources: {queue: workq-route, n_node: 2}\n")
+    (tmp_path / "r2").mkdir()                                                    # no job file
+
+    class B:
+        def run_dir(self, run_id):
+            return tmp_path / run_id
+    queue_of, limits = queue_namer(B(), lambda v: "crux")
+    assert queue_of({"run_id": "r1"}) == "workq-route"
+    assert queue_of({"run_id": "r2"}) == "debug"                                  # crux's default_queue
+    assert limits("crux", "debug") == {"max_running_user": 1, "max_queued_user": 1}
+    assert limits("crux", "workq-route") == {} and limits("nosuchsite", "debug") == {}
