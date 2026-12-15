@@ -306,7 +306,7 @@ Each area also goes when its mount ends, and the leader's exit trap removes what
 |---|---|---|---|
 | `log.stamp` line stamping | | ● | ● |
 | `log.ferret` Ferret's own lines (ERROR lines always) | | ● | ● |
-| `log.cvmfs_server` the configured `cvmfs.server_url` asked for each repository before the mount | | | ● |
+| `log.cvmfs_server` the configured `cvmfs.server_url` asked for each repository just before the mount, inside the container (curl's exit code and message when it fails) | | | ● |
 | `log.mount_debug` cvmfsexec logs, bash -x try, server checks (Crux) | | | ● |
 | `scratch.keep` `.ferret/` at the end | never | on_failure | on_failure |
 | `results` results.tgz | | ● | ● |

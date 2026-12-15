@@ -102,7 +102,8 @@ def render(site: dict, presets: list[str] | None = None, outputs: dict | None = 
         probe_urls=cv["probe_urls"] if debug else [],
         # outputs log.cvmfs_server (level full): ask the pinned server (cvmfs.server_url) for each
         # repository before mounting, through the CVMFS proxy, so the log shows whether it serves them
-        server_check=bool(out.get("log.cvmfs_server")) and bool(cv["server_url"]),
+        # asked inside the container by Ferret's own mount script (a site mount script is its own)
+        server_check=bool(out.get("log.cvmfs_server")) and bool(cv["server_url"]) and str(cv["mount"] or "") == FERRET_MOUNT,
         server_url=cv["server_url"], server_proxy=cv["http_proxy"],
         mount_debug=debug,
         record_container=bool(out.get("record.container")),
