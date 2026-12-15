@@ -6,12 +6,20 @@
                  run   running -> finished  exit 0  (14 m)   + where its results landed, or why it
                        failed and a hint (said once when several runs of a site fail the same way)
                identical retry errors of several runs at one site: one line with a count
-    heartbeat  when nothing changed for `heartbeat` passes: one line of per-site counts and how often
+    heartbeat  when nothing changed for `heartbeat` passes: one line of counts per site and queue
+               (running, queued, submitting; "1/1" against the site profile's per-user limit of a
+               queue, and "at the per-user limit" when its queued count reaches it) and how often
                passes really come (measured: a backend may wait --poll after a long pass, not between
                pass starts)
-    running    every `running_every_s` (default 30 min): how long each running job has been running,
-               grouped by site (from the pass that first saw it running; a job already running when
-               the watch began is shown as "at least", with its time since submission)
+    running    every `running_every_s` (default 30 min): each running job with how long it has been
+               running, and each queued job with how long it has waited, grouped by site and queue
+               (from the pass that first saw it running; a job already running when the watch began
+               is shown as "at least", with its time since submission)
+
+Queues: a run's queue and the queues' limits come from `queue_of(view)` and `queue_limits(site,
+queue)` (cli/runs_cmd.queue_namer: the job file, the site profile). Without them, by site only.
+"Queued" is a job the scheduler has and has not started; a run with no scheduler job yet (uploading,
+submit retries) counts as "submitting".
     end        a table of the runs that ended during the watch, grouped by site, with totals
 
 Everything also goes to a log file (always, with UTC times); `silent` prints nothing to the
@@ -110,17 +118,31 @@ def label(st: dict) -> str:
     return status or "unknown"
 
 
+def phase(st: dict) -> str:
+    """Where an active run is: running; queued (the scheduler has the job, not started); submitting
+    (no scheduler job yet: uploading, submit retries); else its label (retrying, final states)."""
+    now = label(st)
+    if now == "running":
+        return "running"
+    if now in ("queued", "submitted", "active"):
+        return "queued" if st.get("job_id") else "submitting"
+    return now
+
+
 class WatchDisplay:
     """Turns each pass's views into the lines described above (see the module docstring)."""
 
     def __init__(self, out: Output, poll_s: int, mode: str, heartbeat: int = 10, detail: bool = False,
-                 site_of=None, not_watched: int = 0, running_every_s: int = RUNNING_EVERY_S):
+                 site_of=None, not_watched: int = 0, running_every_s: int = RUNNING_EVERY_S,
+                 queue_of=None, queue_limits=None):
         self.out, self.poll_s, self.mode = out, poll_s, mode
         self.running_every_s = running_every_s         # 0: no running-time report
         self.running_since: dict[str, tuple[datetime, bool]] = {}  # run -> (first seen running, seen start)
         self.last_running_report: float | None = None  # set at the first pass
         self.heartbeat, self.detail = heartbeat, detail
         self.site_of = site_of or (lambda view: view.get("site") or "?")
+        self.queue_of = queue_of or (lambda view: None)                  # None: by site only
+        self.queue_limits = queue_limits or (lambda site, queue: {})
         self.not_watched = not_watched
         self.last: dict[str, str] = {}                 # run -> label at the last pass
         self.last_error: dict[str, str] = {}           # run -> the retry error said last
@@ -170,7 +192,7 @@ class WatchDisplay:
             if first and not done(st):
                 before = now                            # shown in the start block, not as a change
             if before != now:
-                changes.setdefault(site, []).append(self._change_line(run_id, st, before, now))
+                changes.setdefault(site, []).append((run_id, self._change_line(run_id, st, before, now)))
             if done(st):
                 self.ended[run_id] = st
                 reason = self._ending(st)
@@ -201,29 +223,47 @@ class WatchDisplay:
                 self.out.say(line)
 
     def running_lines(self) -> list[str]:
-        """How long each job still running has been running, grouped by site, longest first."""
-        going = {r: st for r, st in self.views.items()
-                 if r not in self.ended and label(st) == "running" and r in self.running_since}
+        """Each running job (how long it has run, longest first) and each queued job (how long it has
+        waited), grouped by site and queue, with the queue's counts against its per-user limits."""
+        going = {r: st for r, st in self.views.items() if r not in self.ended
+                 and ((phase(st) == "running" and r in self.running_since) or phase(st) == "queued")}
         if not going:
             return []
-        lines = [f"{_now():%H:%M} running ({len(going)}):"]
+        n = {p: sum(1 for st in going.values() if phase(st) == p) for p in ("running", "queued")}
+        head = f"running ({n['running']})" + (f", queued ({n['queued']})" if n["queued"] else "")
+        lines = [f"{_now():%H:%M} {head}:"]
         for site, runs in self._by_site(going).items():
-            lines.append(f"      {site}")
-            for st in sorted(runs, key=lambda v: self.running_since[v["run_id"]][0]):
-                since, seen_start = self.running_since[st["run_id"]]
-                span = took(since.isoformat())
-                text = (f"running {span}" if seen_start
-                        else f"running at least {span} (already running when the watch began; "
-                             f"submitted {took(st.get('created_at'))} ago)")
-                job = f"  (job {st['job_id']})" if st.get("job_id") else ""
-                lines.append(f"        {st['run_id']:<48} {text}{job}")
+            for queue, qruns in self._by_queue(runs).items():
+                counts = self._queue_counts(site, queue, qruns, ("running", "queued"))
+                lines.append(f"      {site} {queue}: {counts}" if queue else f"      {site}")
+                running = sorted((st for st in qruns if phase(st) == "running"),
+                                 key=lambda v: self.running_since[v["run_id"]][0])
+                queued = sorted((st for st in qruns if phase(st) == "queued"), key=lambda v: v.get("created_at") or "")
+                for st in running + queued:
+                    job = f"  (job {st['job_id']})" if st.get("job_id") else ""
+                    lines.append(f"        {st['run_id']:<48} {self._how_long(st)}{job}")
         return lines
+
+    def _how_long(self, st: dict) -> str:
+        """'running 15 m', 'running at least 15 m (...)', or 'queued 38 m' (since submission)."""
+        if phase(st) == "queued":
+            return f"queued {took(st.get('created_at'))}"
+        since, seen_start = self.running_since[st["run_id"]]
+        span = took(since.isoformat())
+        return (f"running {span}" if seen_start
+                else f"running at least {span} (already running when the watch began; "
+                     f"submitted {took(st.get('created_at'))} ago)")
 
     def _change_line(self, run_id: str, st: dict, before: str | None, now: str) -> str:
         what = f"{before} -> {now}" if before else f"new: {now}"
         extra = []
         if st.get("job_id") and now in ("queued", "running", "submitted"):
             extra.append(f"job {st['job_id']}")
+        if now == "running" and before in ("queued", "submitted"):
+            extra.append(f"waited {took(st.get('created_at'))}")           # since it was submitted
+        queue = self.queue_of(st)
+        if queue:
+            run_id = f"{queue:<10} {run_id}"
         if done(st):
             if st.get("iri_exit_code") is not None:
                 extra.append(f"exit {st['iri_exit_code']}")
@@ -246,10 +286,9 @@ class WatchDisplay:
         sites = sorted(set(changes) | {s for s, _ in ended_now} | {s for s, _ in retry_groups})
         for site in sites:
             head = f"{site:<12}"
-            for line in changes.get(site, []):
+            for run_id, line in changes.get(site, []):
                 lines.append(f"{head} {line}")
                 head = " " * 12
-                run_id = line.split()[0]
                 st = self.views.get(run_id) or {}
                 if done(st) and st.get("results") and not st.get("stopped"):
                     r = st["results"]
@@ -288,6 +327,37 @@ class WatchDisplay:
             out.setdefault(self.site_of(st), []).append(st)
         return dict(sorted(out.items()))
 
+    def _by_queue(self, runs: list[dict]) -> dict[str | None, list[dict]]:
+        out: dict[str | None, list[dict]] = {}
+        for st in runs:
+            out.setdefault(self.queue_of(st), []).append(st)
+        return dict(sorted(out.items(), key=lambda kv: kv[0] or ""))
+
+    def _queue_counts(self, site: str, queue: str | None, runs: list[dict], phases=None, waits=False) -> str:
+        """'1/1 running · 1/1 queued, at the per-user limit · 2 submitting': the counts of one queue's
+        runs by phase, with the site profile's per-user limits (max_running_user, max_queued_user);
+        with `waits`, how long the oldest queued job has waited."""
+        limits = self.queue_limits(site, queue) if queue else {}
+        counts: dict[str, int] = {}
+        for st in runs:
+            counts[phase(st)] = counts.get(phase(st), 0) + 1
+        order = list(phases or ("running", "queued", "submitting")) + sorted(set(counts) - {"running", "queued", "submitting"})
+        parts = []
+        for p in order:
+            if not counts.get(p) and p not in ("running", "queued"):
+                continue
+            if not counts.get(p) and not limits:
+                continue
+            limit = limits.get(f"max_{p}_user")
+            text = f"{counts.get(p, 0)}/{limit} {p}" if limit else f"{counts.get(p, 0)} {p}"
+            if p == "queued" and waits:
+                oldest = min((st.get("created_at") or "" for st in runs if phase(st) == "queued"), default="")
+                text += f" (oldest waiting {took(oldest)})" if oldest else ""
+            if p == "queued" and limit and counts.get(p, 0) >= limit:
+                text += ", at the per-user limit"
+            parts.append(text)
+        return " · ".join(parts)
+
     def _counts(self, runs: list[dict]) -> str:
         counts: dict[str, int] = {}
         for st in runs:
@@ -305,15 +375,15 @@ class WatchDisplay:
         return text if abs(gap - self.poll_s) < max(15, 0.25 * self.poll_s) else f"{text} (poll {self.poll_s} s)"
 
     def _summary(self) -> str:
-        """Per-site counts of the runs still going, plus how many ended so far."""
+        """Per-site and per-queue counts of the runs still going, plus how many ended so far."""
         going = {r: st for r, st in self.views.items() if r not in self.ended}
         parts = []
         for site, runs in self._by_site(going).items():
-            waiting = sorted(st.get("created_at") or "" for st in runs if label(st) in ("queued", "submitted"))
-            text = self._counts(runs).replace(",", " ·")
-            if waiting and waiting[0]:
-                text += f" (oldest waiting {took(waiting[0])})"
-            parts.append(f"{site} {text}")
+            texts = []
+            for queue, qruns in self._by_queue(runs).items():
+                text = self._queue_counts(site, queue, qruns, waits=True)
+                texts.append(f"{queue} {text}" if queue else text)
+            parts.append(f"{site} " + " · ".join(texts))
         parts.append(f"{len(self.ended)} ended so far")
         return " │ ".join(parts)
 

@@ -82,8 +82,10 @@ def _watch(args, backend, runs, single, every_active, site_of, keep):
             if backend.has(LIST_RUNS) else 0
         mode = (f"{backend.name} daemon (every active run; new ones picked up)" if every_active
                 else f"{backend.name} monitor pass for {len(runs)} run(s)")
+        queue_of, queue_limits = queue_namer(backend, site_of)
         display = watchview.WatchDisplay(out, args.poll, mode, heartbeat=args.heartbeat, detail=args.detail,
                                          site_of=site_of, not_watched=not_watched,
+                                         queue_of=queue_of, queue_limits=queue_limits,
                                          running_every_s=int(args.running_every * 60))
         final = watch_many(None if every_active else runs, poll_s=args.poll, log=out.say,
                            display=display, keep=keep)
@@ -114,6 +116,45 @@ def site_namer(backend):
             cache[run_id] = name
         return name
     return site_of
+
+
+def queue_namer(backend, site_of):
+    """(view -> the queue its job asked for, (site, queue) -> that queue's per-user limits).
+
+    The queue comes from the run's job file (GlobusIRI's job.yaml, resources.queue), else the site
+    profile's default_queue; the limits (max_running_user, max_queued_user) from the site profile's
+    queues. Each is looked up once per run or site."""
+    import yaml
+
+    from ..site import load_site
+    queues: dict[str, str | None] = {}
+    profiles: dict[str, dict] = {}
+
+    def profile(site: str) -> dict:
+        if site not in profiles:
+            try:
+                profiles[site] = load_site(site)
+            except (ValueError, OSError, SystemExit):     # not a Ferret profile (a GlobusIRI-only site)
+                profiles[site] = {}
+        return profiles[site]
+
+    def queue_of(view: dict) -> str | None:
+        run_id = view.get("run_id", "")
+        if run_id not in queues:
+            queue = None
+            run_dir = view.get("local_run_dir") or backend.run_dir(run_id)
+            try:
+                job = (yaml.safe_load(Path(run_dir, "job.yaml").read_text()) or {}) if run_dir else {}
+                queue = (job.get("resources") or {}).get("queue")
+            except (OSError, yaml.YAMLError):
+                pass
+            queues[run_id] = queue or profile(site_of(view)).get("default_queue")
+        return queues[run_id]
+
+    def queue_limits(site: str, queue: str | None) -> dict:
+        q = (profile(site).get("queues") or {}).get(queue) or {}
+        return {k: q[k] for k in ("max_running_user", "max_queued_user") if isinstance(q.get(k), int)}
+    return queue_of, queue_limits
 
 
 def ended_recently(backend, since: str, exclude: set[str], keep=None) -> dict[str, dict]:
