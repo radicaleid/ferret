@@ -387,6 +387,11 @@ def test_the_cvmfs_check_names_each_repositorys_server_and_proxy_and_what_it_cos
     assert "cvmfs atlas.cern.ch: http://v4cvmfs.atlas-ml.org:6081/cvmfs/atlas.cern.ch via http://140.221.69.93:3128\n" in pinned
     assert ("cvmfs sft.cern.ch: http://s1bnl-cvmfs.openhtc.io/cvmfs/sft.cern.ch via DIRECT  WARNING: no proxy (DIRECT)"
             "  WARNING: not the pinned server http://v4cvmfs.atlas-ml.org:6081/cvmfs/sft.cern.ch (cvmfs.server_url)") in pinned
+    # DIRECT to the pinned server itself (a site cache reached directly on purpose): no warning
+    direct_pin = subprocess.run(["bash", str(tmp_path / "check.sh"), "mount", str(root)], capture_output=True, text=True,
+                                env={"PATH": os.environ["PATH"], "FERRET_CVMFS_WORK": str(work),
+                                     "FERRET_CVMFS_PINNED": "http://s1bnl-cvmfs.openhtc.io/cvmfs/@fqrn@"}).stderr
+    assert "cvmfs sft.cern.ch: http://s1bnl-cvmfs.openhtc.io/cvmfs/sft.cern.ch via DIRECT\n" in direct_pin
     out = check("end")                                            # no server lines again, only the cost
     assert " via " not in out and "cvmfs atlas.cern.ch at end: downloads=5210 " in out and "cvmfs cache at end: " in out
     # the job runs it after the mount and again when the script ends, keeping the script's exit code
@@ -426,11 +431,22 @@ def test_the_pinned_server_is_asked_for_each_repository_before_the_mount(tmp_pat
                            env={"PBS_JOBID": "5.crux"})
         assert res.returncode == 0 and "payload ran" in res.stdout, res.stderr
         base = f"http://127.0.0.1:{server.server_port}/cvmfs"
-        assert re.search(rf"cvmfs server check: atlas.cern.ch: HTTP 200 in [\d.]+ s \({base}/atlas.cern.ch/.cvmfspublished via DIRECT\)",
+        where = r"\(in the image on [\w.-]+\)"
+        assert re.search(rf"cvmfs server check {where}: atlas.cern.ch: HTTP 200 in [\d.]+ s "
+                         rf"\({base}/atlas.cern.ch/.cvmfspublished via DIRECT\)", res.stderr), res.stderr
+        # a failed request keeps curl's exit code and message (here curl -f-less: HTTP 404 is exit 0)
+        assert re.search(rf"WARNING: cvmfs server check {where}: sft.cern.ch: HTTP 404 in [\d.]+ s, curl exit 0 "
+                         rf"\({base}/sft.cern.ch/.cvmfspublished via DIRECT\): the pinned server did not serve it here",
                          res.stderr), res.stderr
-        assert re.search(rf"WARNING: cvmfs server check: sft.cern.ch: HTTP 404 in [\d.]+ s \({base}/sft.cern.ch/.cvmfspublished "
-                         r"via DIRECT\): the pinned server does not serve it", res.stderr), res.stderr
-        assert "the pinned server (cvmfs.server_url) answered 1 of 2 repositories with an error" in res.stderr
+        assert "the pinned server (cvmfs.server_url) did not serve 1 of 2 repositories" in res.stderr
+        assert res.stderr.count("cvmfs server check (") == 3                    # once per job, not per mount
+        # nobody listening: curl's exit code and its message
+        site["cvmfs"]["server_url"] = "http://127.0.0.1:9/cvmfs/@fqrn@"
+        res, _, _ = _run(tmp_path, site, "#!/bin/bash\necho payload ran\n", run="refused", presets=["none"],
+                         container=adopt.Container(IMAGE), outputs=O.resolve(["log.cvmfs_server=on"]),
+                         env={"PBS_JOBID": "8.crux"})
+        assert re.search(r"atlas.cern.ch: HTTP 000 in [\d.]+ s, curl exit 7: .*(refused|connect)", res.stderr), res.stderr
+        site["cvmfs"]["server_url"] = f"http://127.0.0.1:{server.server_port}/cvmfs/@fqrn@"
         # standard level: not asked; no server pinned: nothing to ask
         assert "log.cvmfs_server" not in O.resolve([]) or not O.resolve([])["log.cvmfs_server"]
         assert O.resolve(["level=full"])["log.cvmfs_server"]

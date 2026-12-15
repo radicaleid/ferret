@@ -133,7 +133,9 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          repository (read last: the OSG config can't set them back); Crux names no server by default
 #   39     cvmfs.cache.alien.lease: each node using an alien cache keeps a lease file in
 #          <cache>/.ferret/users/<run>.node<N> (refreshed; removed at the end), seen by the upkeep
-JOB_FORMAT = 39
+#   40     log.cvmfs_server: the pinned server is asked inside the container by the job's first mount
+#          (was: on the host by node 0), with curl's exit code and message; no DIRECT warning for the pin
+JOB_FORMAT = 40
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.
