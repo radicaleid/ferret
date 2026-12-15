@@ -50,6 +50,14 @@
 set -o pipefail
 payload="$1"; shift || true
 [ -n "$payload" ] && [ -f "$payload" ] || { echo "[ferret batch] usage: $0 <script> [args]; got '$payload'" >&2; exit 2; }
+{% if task_own_dir %}
+# Each task runs its own copy of the script, in its own folder (task_folders): a script that goes to
+# its own folder (cd "$(dirname "$(readlink -f "$0")")", BASH_SOURCE, pwd -P) then lands in the
+# task's folder, not in the job's, where all tasks would share one set of files (12-10 and 12-15:
+# "Text file busy: runwrapper.EVNTtoHITS.sh"). So the script is named here by its name alone.
+[ "$(cd "$(dirname "$payload")" && pwd -P)" = "$(pwd -P)" ] && payload="./${payload##*/}"
+{% endif %}
+PAYLOAD_NAME="${payload##*/}"
 RUN_DIR="${FERRET_RUN_DIR:-$PWD}"
 # Ferret's own files (helper scripts per node, marks): one directory, removed by the job script at the
 # end unless something failed (jobscript.SCRATCH_DIR). Set here too, for a run by hand.
@@ -364,6 +372,7 @@ STARTER="$SCRATCH/tasks.$RANK.sh"
     printf 'OWN_DIR=%q DIR_PREFIX=%q DIR_WIDTH=%q WORK_DIR=%q TASK_LOG=%q SCRATCH_NAME=%q\n' {{ 1 if task_own_dir else 0 }} \
         {{ tasks.folder | tojson }} {{ tasks.width | int }} {{ tasks.work_dir | tojson }} {{ tasks.log | tojson }} \
         {{ scratch_dir | tojson }}
+    printf 'PAYLOAD_NAME=%q\n' "$PAYLOAD_NAME"   # the script: copied, not linked, into each task's folder
     # walltime_stop (the job script's FERRET_STOP_*): when and how this node's tasks are stopped
     printf 'STOP_AT=%q STOP_SIGNAL=%q STOP_GRACE_S=%q STOP_REASON=%q\n' "${FERRET_STOP_AT:-}" \
         "${FERRET_STOP_SIGNAL:-TERM}" "${FERRET_STOP_GRACE_S:-60}" "${FERRET_STOP_REASON:-}"
@@ -426,8 +435,10 @@ BASE_TMP="${TMPDIR:-/tmp}"
 # folder the script runs in (`work_dir`), with links to the files of the working directory at the
 # start (the script, uploaded inputs; not Ferret's or GlobusIRI's own files: `no_links`). A script
 # written for one copy, like an ATLAS test, then finds its inputs and its copies do not overwrite
-# each other's files. Links, not copies: read the inputs, do not write to them. results.tgz takes
-# the files the tasks write, not the links.
+# each other's files. Links, not copies: read the inputs, do not write to them. The exception is the
+# script itself: a copy (cp -p), so that its own folder, followed through links too, is the task's
+# folder (see `payload` at the top). results.tgz takes the files the tasks write, not the links, nor
+# the script's copy (given the time of the job's start mark).
 START_FILES=()
 if [ "$OWN_DIR" = 1 ]; then
     for f in * .[!.]* ..?*; do
@@ -450,8 +461,30 @@ task_folders() {    # <task>: make the task's folder (and, tasks.dir=own, its wo
     TASK_WORK="$top${WORK_DIR:+/$WORK_DIR}"
     mkdir -p "$TASK_WORK" || return 1
     for f in "${START_FILES[@]}"; do
-        [ -e "$TASK_WORK/${f##*/}" ] || [ -L "$TASK_WORK/${f##*/}" ] || ln -s "$f" "$TASK_WORK/" 2>/dev/null
+        [ -e "$TASK_WORK/${f##*/}" ] || [ -L "$TASK_WORK/${f##*/}" ] && continue
+        if [ "${f##*/}" = "$PAYLOAD_NAME" ] && [ -f "$f" ]; then
+            if cp -p "$f" "$TASK_WORK/" 2>/dev/null; then
+                # not one of the job's files for results.tgz (those are newer than the job's start mark)
+                if [ -e "${FERRET_SCRATCH:-}/job_start" ]; then
+                    touch -r "$FERRET_SCRATCH/job_start" "$TASK_WORK/${f##*/}" 2>/dev/null
+                fi
+            else
+                ln -s "$f" "$TASK_WORK/" 2>/dev/null
+            fi
+        else
+            ln -s "$f" "$TASK_WORK/" 2>/dev/null
+        fi
     done
+    return 0                                                    # a link that failed is not the folder failing
+}
+wrote_nothing_here() {   # <task>: say so when the task left no file in its own folder but the links and
+    # the script's copy: its script most likely changed to another folder, which every task then
+    # shares (their files overwrite each other's), and results.tgz gets nothing from it
+    [ "$OWN_DIR" = 1 ] && [ -n "$TASK_WORK" ] && [ -d "$TASK_WORK" ] || return 0
+    [ -n "$(find "$TASK_WORK" -mindepth 1 ! -type l ! -path "$TASK_WORK/$PAYLOAD_NAME" -print -quit 2>/dev/null)" ] && return 0
+    echo "[ferret batch] WARNING: task $1 wrote nothing in its own folder ($TASK_WORK): did its script" \
+         "change to another folder? Tasks that share one folder overwrite each other's files; to stay in" \
+         "the task's folder, use \$FERRET_TASK_DIR (e.g. cd \"\${FERRET_TASK_DIR:-\$(dirname \"\$0\")}\")" >&2
 }
 show_log() {        # <task> <log> <pid>: the log, as it grows, on the job's output (with the task's
     # number when the job has several); ends once the task (pid) has ended. Ignores the walltime
@@ -508,6 +541,7 @@ start_task() {      # <local number>: one task in the background
         fi
         rm -f "$PID_DIR/task.$task"
         rm -rf "$TMPDIR" 2>/dev/null
+        wrote_nothing_here "$task"
         echo "$task $rc" >> "$DONE_FILE"
         exit "$rc"
     ) &
