@@ -1,0 +1,78 @@
+Queue: debug
+    queue_type = Execution
+    Priority = 151
+    total_jobs = 3
+    state_count = Transit:0 Queued:0 Held:3 Waiting:0 Running:0 Exiting:0 Begun
+	:0 
+    resources_max.nodect = 4
+    resources_max.walltime = 02:00:00
+    resources_min.nodect = 1
+    resources_min.walltime = 00:05:00
+    resources_default.demand = False
+    resources_default.enable_fifo = 1
+    default_chunk.queue_tags = prod
+    resources_assigned.mem = 0gb
+    resources_assigned.mpiprocs = 0
+    resources_assigned.ncpus = 0
+    resources_assigned.nodect = 0
+    max_run = [u:PBS_GENERIC=1]
+    max_run_res.nodect = [o:PBS_ALL=8]
+    enabled = True
+    started = True
+    queued_jobs_threshold = [u:PBS_GENERIC=1]
+
+Queue: workq-route
+    queue_type = Route
+    total_jobs = 0
+    state_count = Transit:0 Queued:0 Held:0 Waiting:0 Running:0 Exiting:0 Begun
+	:0 
+    max_queued = [p:PBS_GENERIC=100]
+    resources_max.nodect = 184
+    resources_max.walltime = 24:00:00
+    resources_min.walltime = 00:05:00
+    route_destinations = workq
+    enabled = True
+    started = True
+
+Queue: workq
+    queue_type = Execution
+    Priority = 150
+    total_jobs = 40
+    state_count = Transit:0 Queued:2 Held:10 Waiting:0 Running:28 Exiting:0 Beg
+	un:0 
+    max_queued = [p:PBS_GENERIC=20]
+    resources_max.nodect = 176
+    resources_max.walltime = 24:00:00
+    resources_min.walltime = 00:05:00
+    resources_default.demand = False
+    resources_default.enable_fifo = 1
+    default_chunk.queue_tags = prod
+    resources_assigned.mem = 1680gb
+    resources_assigned.mpiprocs = 0
+    resources_assigned.ncpus = 37632
+    resources_assigned.nodect = 147
+    max_run = [p:PBS_GENERIC=10]
+    enabled = True
+    started = True
+
+Queue: preemptable
+    queue_type = Execution
+    Priority = 0
+    total_jobs = 31
+    state_count = Transit:0 Queued:9 Held:1 Waiting:0 Running:21 Exiting:0 Begu
+	n:0 
+    max_queued = [p:PBS_GENERIC=20]
+    resources_max.nodect = 10
+    resources_max.walltime = 72:00:00
+    resources_min.nodect = 1
+    resources_default.enable_fifo = 1
+    default_chunk.demand = True
+    default_chunk.queue_tags = demand
+    default_chunk.system = crux
+    resources_assigned.mem = 0gb
+    resources_assigned.mpiprocs = 0
+    resources_assigned.ncpus = 7936
+    resources_assigned.nodect = 31
+    max_run = [p:PBS_GENERIC=10]
+    enabled = True
+    started = True

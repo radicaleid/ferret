@@ -651,6 +651,13 @@ def fit_queue(job: dict, req: Request, site: dict, sets: list[str] | None, own_c
     if max_min and minutes and minutes > float(max_min):
         req.warnings.append(f"queue {queue} allows {max_min} min; {res.get('duration')} requested "
                             "(--set resources.walltime=...)")
+    min_min = qp.get("min_walltime_min")
+    if min_min and minutes and minutes < float(min_min):
+        req.warnings.append(f"queue {queue} needs at least {min_min} min; {res.get('duration')} requested "
+                            "(--set resources.walltime=...)")
+    min_nodes = qp.get("min_nodes")
+    if min_nodes and float(min_nodes) >= 1 and n_node < int(min_nodes):
+        req.warnings.append(f"queue {queue} needs at least {min_nodes} nodes; {n_node} requested")
     if queue and site.get("queues") and not qp:
         req.warnings.append(f"queue {queue} is not in the {site.get('profile', 'site')} profile "
                             f"(known: {', '.join(site['queues'])}); its limits are not checked")

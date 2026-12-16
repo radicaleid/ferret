@@ -12,7 +12,9 @@ The result is
     discovery.json   all parsed facts (raw text kept where there is no parser)
     discovery.md     a readable summary
     $FERRET_HOME/user/discovered/<site>.yaml   overrides that `load_site` merges into the profile:
-        queues.<q>: max_walltime_min, min/max_nodes, max_running_user, max_queued_user, enabled
+        queues.<q>: min/max_walltime_min, min/max_nodes, the per-user, per-project and all-users
+        limits (QUEUE_LIMITS), enabled; a routing queue's node and walltime limits are its execution
+        queue's when those are stricter (routed_limits)
         node (cores, smt = hardware threads per core, memory_gb, numa_domains),
         storage quota_tb/inode_quota, cvmfs.cvmfsexec_ram_plugin (with cvmfs.cvmfsexec_checked, the
         file it was found in or not); the PBS server's default queue is reported, not used: the
@@ -45,13 +47,66 @@ def _hms_min(s) -> int | None:
 
 
 def _limit(val, key="u") -> int | None:
-    """PBS limit strings: '[u:PBS_GENERIC=1]', '[o:PBS_ALL=10]', '10'."""
+    """One entity's limit from a PBS limit string: '[u:PBS_GENERIC=1]' (each user), '[p:PBS_GENERIC=10]'
+    (each project), '[g:PBS_GENERIC=5]' (each group), '[o:PBS_ALL=8]' (all users together). A bare
+    number is an old-style limit for each user. Limits for one named user or project are left out."""
     if val is None:
         return None
     m = re.search(rf"\[{key}:PBS_(?:GENERIC|ALL)=(\d+)\]", str(val))
     if m:
         return int(m.group(1))
-    return int(val) if str(val).isdigit() else None
+    return int(val) if key == "u" and str(val).isdigit() else None
+
+
+# The PBS queue limits discovery records, as (Ferret's name, PBS attribute, entity). In PBS:
+# max_run counts running jobs; max_queued counts jobs queued AND running (all jobs in the queue);
+# queued_jobs_threshold counts jobs waiting (queued) only; max_run_res.nodect counts nodes in use.
+# Entities: u each user, p each project, g each group, o all users together.
+QUEUE_LIMITS = (
+    ("max_running_user", "max_run", "u"),
+    ("max_queued_user", "queued_jobs_threshold", "u"),       # waiting only (Crux debug: 1)
+    ("max_jobs_user", "max_queued", "u"),                    # waiting + running
+    ("max_running_project", "max_run", "p"),                 # Crux workq, preemptable: 10
+    ("max_queued_project", "queued_jobs_threshold", "p"),
+    ("max_jobs_project", "max_queued", "p"),                 # Crux workq-route: 100; workq, preemptable: 20
+    ("max_running_group", "max_run", "g"),
+    ("max_jobs_group", "max_queued", "g"),
+    ("max_running_all", "max_run", "o"),
+    ("max_nodes_all", "max_run_res.nodect", "o"),            # nodes in use by everyone (Crux debug: 8)
+    ("max_nodes_user", "max_run_res.nodect", "u"),
+    ("max_nodes_project", "max_run_res.nodect", "p"),
+)
+LIMIT_KEYS = tuple(name for name, _attr, _who in QUEUE_LIMITS)
+# what goes into the site overrides (discovered/<site>.yaml), besides the limits
+QUEUE_OVERRIDE_KEYS = ("max_walltime_min", "min_walltime_min", "min_nodes", "max_nodes", "enabled") + LIMIT_KEYS
+
+
+def _attr(q: dict, name: str):
+    """A queue attribute by its PBS name; 'a.b' also as q['a']['b'] (how qstat -Qf text is parsed)."""
+    if name in q:
+        return q[name]
+    a, _, b = name.partition(".")
+    return (q.get(a) or {}).get(b) if b and isinstance(q.get(a), dict) else None
+
+
+def routed_limits(out: dict) -> None:
+    """A routing queue (queue_type Route) sends its jobs on to its execution queue(s), whose node and
+    walltime limits then apply too (Crux: workq-route allows 184 nodes, workq 176). So a routing
+    queue's max_nodes and max_walltime_min become the stricter of its own and its destinations'
+    (min_* the larger); its job-count limits stay its own (jobs wait in it beyond the destination's).
+    The routing queue's own values stay in route_own."""
+    for name, q in out.items():
+        if str(q.get("type") or "").lower() != "route" or not q.get("route_destinations"):
+            continue
+        dests = [out[d] for d in str(q["route_destinations"]).replace(" ", "").split(",") if d in out]
+        if not dests:
+            continue
+        own = {k: q.get(k) for k in ("max_nodes", "max_walltime_min", "min_nodes", "min_walltime_min")}
+        for key, pick in (("max_nodes", min), ("max_walltime_min", min), ("min_nodes", max), ("min_walltime_min", max)):
+            values = [v for v in [q.get(key)] + [d.get(key) for d in dests] if v is not None]
+            q[key] = pick(values) if values else None
+        if own != {k: q.get(k) for k in own}:
+            q["route_own"] = own
 
 
 def parse_queues_text(text: str) -> dict:
@@ -91,12 +146,11 @@ def queues(info: Path) -> dict:
             "max_walltime_min": _hms_min(rmax.get("walltime")), "min_walltime_min": _hms_min(rmin.get("walltime")),
             "max_nodes": _int(rmax.get("nodect") or rmax.get("nodes")),
             "min_nodes": _int(rmin.get("nodect") or rmin.get("nodes")),
-            "max_running_user": _limit(q.get("max_run"), "u") or _limit(q.get("max_run_res.nodect"), "u"),
-            "max_queued_user": _limit(q.get("max_queued"), "u"),
-            "max_running_project": _limit(q.get("max_run"), "o") or _limit(q.get("max_run"), "p"),
+            **{name: _limit(_attr(q, attr), who) for name, attr, who in QUEUE_LIMITS},
             "total_jobs": _int(q.get("total_jobs")), "state_count": q.get("state_count"),
             "route_destinations": q.get("route_destinations"),
         }
+    routed_limits(out)
     return out
 
 
@@ -116,10 +170,10 @@ def slurm_queues(info: Path) -> dict:
         out[name] = {"type": "qos", "enabled": True, "started": True,
                      "max_walltime_min": int(wall_s // 60) if wall_s else None, "min_walltime_min": None,
                      "max_nodes": int(m.group(1)) if m else None, "min_nodes": None,
-                     "max_running_user": run_pu,
+                     **dict.fromkeys(LIMIT_KEYS),
+                     "max_running_user": run_pu, "max_jobs_user": sub_pu,
                      "max_queued_user": (sub_pu - run_pu) if sub_pu is not None and run_pu is not None else None,
-                     "max_running_project": None, "total_jobs": None, "state_count": None,
-                     "route_destinations": None}
+                     "total_jobs": None, "state_count": None, "route_destinations": None}
     return out
 
 
@@ -291,8 +345,7 @@ def overrides(f: dict) -> dict:
     o: dict = {}
     qs = {}
     for name, q in (f.get("queues") or {}).items():
-        entry = {k: q[k] for k in ("max_walltime_min", "min_nodes", "max_nodes", "max_running_user",
-                                   "max_queued_user", "enabled") if q.get(k) is not None}
+        entry = {k: q[k] for k in QUEUE_OVERRIDE_KEYS if q.get(k) is not None}
         if entry:
             qs[name] = entry
     if qs:
@@ -412,11 +465,27 @@ def _tuning_markdown(f: dict) -> list[str]:
 
 def to_markdown(f: dict) -> str:
     lines = [f"# Site discovery ({f.get('collected_on')})", "", "## Queues", "",
-             "| queue | enabled | max walltime min | nodes min-max | running/user | queued/user | jobs |",
-             "|---|---|---|---|---|---|---|"]
+             "Limits: running / waiting / all jobs (waiting + running), per user and per project; "
+             "nodes in use by all users together. A routing queue shows the stricter of its own and its "
+             "execution queue's node and walltime limits.", "",
+             "| queue | enabled | walltime min | nodes | per user run/wait/all | per project run/wait/all "
+             "| nodes all users | routes to | jobs |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    def n_(v):
+        return "-" if v is None else str(v)
+
+    def span(lo, hi):                                # 1-4, ≤176, ≥1, or - (no limit either way)
+        if lo is None and hi is None:
+            return "-"
+        return f"{lo}-{hi}" if lo is not None and hi is not None else (f"≤{hi}" if hi is not None else f"≥{lo}")
     for n, q in sorted((f.get("queues") or {}).items()):
-        lines.append(f"| {n} | {q.get('enabled')} | {q.get('max_walltime_min')} | {q.get('min_nodes')}-{q.get('max_nodes')} | "
-                     f"{q.get('max_running_user')} | {q.get('max_queued_user')} | {q.get('total_jobs')} |")
+        own = q.get("route_own") or {}
+        nodes = span(q.get("min_nodes"), q.get("max_nodes")) + (
+            f" (own: {n_(own.get('max_nodes'))})" if own.get("max_nodes") != q.get("max_nodes") and own else "")
+        lines.append(f"| {n} | {q.get('enabled')} | {span(q.get('min_walltime_min'), q.get('max_walltime_min'))} | {nodes} | "
+                     f"{n_(q.get('max_running_user'))}/{n_(q.get('max_queued_user'))}/{n_(q.get('max_jobs_user'))} | "
+                     f"{n_(q.get('max_running_project'))}/{n_(q.get('max_queued_project'))}/{n_(q.get('max_jobs_project'))} | "
+                     f"{n_(q.get('max_nodes_all'))} | {q.get('route_destinations') or '-'} | {n_(q.get('total_jobs'))} |")
     nd = f.get("nodes") or {}
     hw = f.get("hardware") or {}
     lines += ["", "## Nodes and hardware", "",

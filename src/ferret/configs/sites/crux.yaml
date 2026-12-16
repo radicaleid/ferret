@@ -14,13 +14,21 @@ node:
 
 default_queue: debug               # the queue for jobs that name none (plain scripts, discovery); was written into Ferret's code
 
-queues:                            # verify live limits with: qstat -Qf <queue>
-  debug:       {min_nodes: 1, max_nodes: 4,   max_walltime_min: 120,  max_running_user: 1, max_queued_user: 1,
-                notes: "1 running + 1 queued per user"}
-  workq-route: {min_nodes: 1, max_nodes: 176, max_walltime_min: 1440,
-                notes: "routes to workq; 10 running/project"}
-  preemptable: {min_nodes: 1, max_nodes: 10,  max_walltime_min: 4320, notes: "killed without warning; add -r y"}
-  demand:      {min_nodes: 1, max_nodes: 64,  max_walltime_min: 60,   notes: "by request only"}
+# Queue limits (qstat -Qf <queue>, 2026-12-16; `site discover` writes the live ones to the overrides).
+# running / queued (waiting only) / jobs (waiting + running), per user or per project; nodes_all:
+# nodes in use by all users' jobs together. workq-route routes to workq: its node and walltime limits
+# are workq's (176 nodes; workq-route itself says 184), its 100 jobs per project its own.
+queues:
+  debug:       {min_nodes: 1, max_nodes: 4,   min_walltime_min: 5, max_walltime_min: 120,
+                max_running_user: 1, max_queued_user: 1, max_nodes_all: 8,
+                notes: "1 running + 1 queued per user; 8 nodes for all debug jobs together"}
+  workq-route: {min_nodes: 1, max_nodes: 176, min_walltime_min: 5, max_walltime_min: 1440, max_jobs_project: 100,
+                notes: "routes to workq (10 running and 20 jobs per project); 100 jobs per project here"}
+  workq:       {min_nodes: 1, max_nodes: 176, min_walltime_min: 5, max_walltime_min: 1440,
+                max_running_project: 10, max_jobs_project: 20, notes: "execution queue of workq-route"}
+  preemptable: {min_nodes: 1, max_nodes: 10,  min_walltime_min: 5, max_walltime_min: 4320,
+                max_running_project: 10, max_jobs_project: 20, notes: "killed without warning; add -r y"}
+  demand:      {min_nodes: 1, max_nodes: 64,  min_walltime_min: 5, max_walltime_min: 60, notes: "by request only"}
 
 status:                            # facility status, checked by `ferret vet` and `ferret site status`
   # IRI Facility Status API (resources, incidents): GlobusIRI's iri.base_url (see the top of this file)
