@@ -29,4 +29,10 @@ def isolated_dirs(tmp_path, monkeypatch):
     user = root / "ferret_home" / "user"
     user.mkdir(parents=True)
     (user / "config.yaml").write_text(USER_SITE_SETTINGS)
+    # no facility status API from tests (the watch asks it): a test that wants one passes a fake fetch
+    from ferret import facility
+
+    def offline(url, timeout):
+        raise OSError(f"no network in tests ({url})")
+    monkeypatch.setattr(facility, "_get_json", offline)
 

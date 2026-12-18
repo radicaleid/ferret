@@ -9,7 +9,7 @@ from ..exitcodes import CLI
 from ..runstates import RUN_DONE
 from ..timeutil import parse_duration, parse_iso
 from .adopt_cmd import report_submit
-from .common import is_glob, json_arg, keep_retrying_args, note
+from .common import is_glob, json_arg, keep_retrying_args, note, site_for
 
 RECENT_DEFAULT = "24h"          # `status --all` also lists runs that ended within this
 
@@ -86,7 +86,9 @@ def _watch(args, backend, runs, single, every_active, site_of, keep):
         display = watchview.WatchDisplay(out, args.poll, mode, heartbeat=args.heartbeat, detail=args.detail,
                                          site_of=site_of, not_watched=not_watched,
                                          queue_of=queue_of, queue_limits=queue_limits,
-                                         running_every_s=int(args.running_every * 60))
+                                         running_every_s=int(args.running_every * 60),
+                                         facility_of=facility_checker(args),
+                                         facility_every_s=int(args.facility_every * 60))
         final = watch_many(None if every_active else runs, poll_s=args.poll, log=out.say,
                            display=display, keep=keep)
         display.finish()
@@ -116,6 +118,23 @@ def site_namer(backend):
             cache[run_id] = name
         return name
     return site_of
+
+
+def facility_checker(args):
+    """site name -> its facility status now (facility.check, the IRI status API), with the site
+    profile and GlobusIRI's sites.yaml loaded once per site; None for a site that is not a Ferret
+    profile."""
+    from .. import facility
+    sites: dict[str, dict | None] = {}
+
+    def check(name: str):
+        if name not in sites:
+            try:
+                sites[name] = site_for(args, quiet=True, name=name)
+            except (ValueError, OSError, SystemExit):
+                sites[name] = None
+        return facility.check(sites[name]) if sites[name] else None
+    return check
 
 
 def queue_namer(backend, site_of):
@@ -465,6 +484,9 @@ def _add_status(sub) -> None:
                     f"within this time (24h, 90m, 2d; default {RECENT_DEFAULT})")
     sp.add_argument("--heartbeat", type=int, default=10, metavar="N", help="with --watch: a one-line per-site "
                     "summary after N passes with no change (0 = never; default 10)")
+    sp.add_argument("--facility-every", type=float, default=watchview_facility_min(), metavar="MIN",
+                    help="ask each watched site's facility status (IRI status API) this often, and say when "
+                         "it goes down, into maintenance or back up (default %(default)s; 0 = never)")
     sp.add_argument("--running-every", type=float, default=watchview_running_min(), metavar="MIN",
                     help="with --watch: every MIN minutes, how long each running job has been running "
                     "(0 = never; default %(default)g)")
@@ -477,6 +499,12 @@ def _add_status(sub) -> None:
     sp.add_argument("--globusiri-log", action="store_true", help="with --watch: also show GlobusIRI's own "
                     "lines (always in the log)")
     sp.set_defaults(fn=cmd_status)
+
+
+def watchview_facility_min() -> float:
+    """The default of --facility-every, in minutes (watchview.FACILITY_EVERY_S)."""
+    from ..watchview import FACILITY_EVERY_S
+    return FACILITY_EVERY_S / 60
 
 
 def watchview_running_min() -> float:
