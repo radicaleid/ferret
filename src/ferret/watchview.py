@@ -335,7 +335,8 @@ class WatchDisplay:
 
     def _queue_counts(self, site: str, queue: str | None, runs: list[dict], phases=None, waits=False) -> str:
         """'1/1 running · 1/1 queued, at the per-user limit · 2 submitting': the counts of one queue's
-        runs by phase, with the site profile's per-user limits (max_running_user, max_queued_user);
+        runs by phase, with the site profile's limits (max_running_user, max_queued_user; else
+        max_running_project, marked "project limit");
         with `waits`, how long the oldest queued job has waited."""
         limits = self.queue_limits(site, queue) if queue else {}
         counts: dict[str, int] = {}
@@ -348,8 +349,10 @@ class WatchDisplay:
                 continue
             if not counts.get(p) and not limits:
                 continue
-            limit = limits.get(f"max_{p}_user")
-            text = f"{counts.get(p, 0)}/{limit} {p}" if limit else f"{counts.get(p, 0)} {p}"
+            limit, whose = limits.get(f"max_{p}_user"), ""
+            if not limit and limits.get(f"max_{p}_project"):            # e.g. Crux workq: 10 running per project
+                limit, whose = limits[f"max_{p}_project"], " (project limit)"
+            text = (f"{counts.get(p, 0)}/{limit} {p}{whose}" if limit else f"{counts.get(p, 0)} {p}")
             if p == "queued" and waits:
                 oldest = min((st.get("created_at") or "" for st in runs if phase(st) == "queued"), default="")
                 text += f" (oldest waiting {took(oldest)})" if oldest else ""

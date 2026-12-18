@@ -153,7 +153,8 @@ def queue_namer(backend, site_of):
 
     def queue_limits(site: str, queue: str | None) -> dict:
         q = (profile(site).get("queues") or {}).get(queue) or {}
-        return {k: q[k] for k in ("max_running_user", "max_queued_user") if isinstance(q.get(k), int)}
+        return {k: q[k] for k in ("max_running_user", "max_queued_user", "max_running_project")
+                if isinstance(q.get(k), int)}
     return queue_of, queue_limits
 
 

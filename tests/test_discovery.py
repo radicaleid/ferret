@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import urllib.parse
+from pathlib import Path
 
 import pytest
 import yaml
@@ -363,3 +364,31 @@ def test_network_ip_facts_and_summary():
     md = "\n".join(discovery._network_ip_markdown({"network_ip": n}))
     assert "- IPv6: address **no**, default route **no**" in md and "no IPv6 here" in md
     assert "| frontier_server | v4f.example.org:6082 | IPv6 | yes | 2605:9a00::1 | **no** |" in md
+
+
+def test_crux_queue_limits_from_qstat_Qf(tmp_path):
+    """Crux's `qstat -Qf` (2026-12-16): per-user, per-project and all-users limits, the waiting-only
+    limit of debug (queued_jobs_threshold), and a routing queue limited by its execution queue
+    (workq-route says 184 nodes; its jobs run in workq, 176)."""
+    from ferret import discovery as D
+    d = tmp_path / "run" / "jobinfo" / "discovery"
+    d.mkdir(parents=True)
+    (d / "queues.txt").write_text((Path(__file__).parent / "fixtures" / "crux" / "qstat_Qf_2026-12-16.txt").read_text())
+    q = D.queues(tmp_path / "run" / "jobinfo")
+    debug, route, workq, pre = q["debug"], q["workq-route"], q["workq"], q["preemptable"]
+    assert (debug["max_running_user"], debug["max_queued_user"], debug["max_nodes_all"]) == (1, 1, 8)
+    assert (debug["min_walltime_min"], debug["max_walltime_min"], debug["min_nodes"], debug["max_nodes"]) == (5, 120, 1, 4)
+    assert debug["max_running_project"] is None and debug["max_jobs_user"] is None
+    assert (route["max_nodes"], route["route_own"]["max_nodes"], route["max_jobs_project"]) == (176, 184, 100)
+    assert (route["max_walltime_min"], route["min_walltime_min"]) == (1440, 5)
+    assert (workq["max_running_project"], workq["max_jobs_project"], workq["max_nodes"]) == (10, 20, 176)
+    assert (pre["max_running_project"], pre["max_jobs_project"], pre["max_walltime_min"]) == (10, 20, 4320)
+    assert all(q[n]["max_running_all"] is None for n in q)            # [o:...] only on debug's nodes
+    o = D.overrides({"queues": q})["queues"]
+    assert o["workq-route"]["max_nodes"] == 176 and o["workq-route"]["max_jobs_project"] == 100
+    assert o["debug"]["max_nodes_all"] == 8 and o["debug"]["min_walltime_min"] == 5
+    md = "\n".join(D.to_markdown({"queues": q}).splitlines()[:12])
+    assert "| workq-route | True | 5-1440 | ≤176 (own: 184) | -/-/- | -/-/100 | - | workq | 0 |" in md
+    assert "| debug | True | 5-120 | 1-4 | 1/1/- | -/-/- | 8 | - | 3 |" in md
+    # a personal queue's [u:...] max_queued counts waiting AND running: all jobs, not waiting only
+    assert D._limit("[u:PBS_GENERIC=100]", "u") == 100 and D._limit("10", "p") is None

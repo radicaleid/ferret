@@ -952,3 +952,15 @@ def test_queue_namer_reads_the_job_file_then_the_site_default(tmp_path):
     assert queue_of({"run_id": "r2"}) == "debug"                                  # crux's default_queue
     assert limits("crux", "debug") == {"max_running_user": 1, "max_queued_user": 1}
     assert limits("crux", "workq-route") == {} and limits("nosuchsite", "debug") == {}
+
+
+
+def test_the_watch_shows_a_project_limit_when_there_is_no_users(tmp_path):
+    """Crux workq: 10 running per project, no per-user limit: shown as n/10, marked as the project's."""
+    d, out, stream = _display(tmp_path, heartbeat=2, queue_of=lambda v: "workq",
+                              queue_limits=lambda site, q: {"max_running_project": 10})
+    views = {"a": _v("a", "ALCF_CRUX", job_id="1"), "b": _v("b", "ALCF_CRUX", job_id="2")}
+    d.on_pass(views)
+    d.on_pass(views)
+    beat = [line for line in stream.getvalue().splitlines() if "passes every" in line][0]
+    assert "crux workq 2/10 running (project limit)" in beat, beat

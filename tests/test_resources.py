@@ -54,6 +54,17 @@ def test_queue_limits_are_checked_before_submitting(tmp_path):
     assert any("queue nosuch is not in the perlmutter profile" in w for w in a.request.warnings)
 
 
+
+def test_queue_minimums_are_checked_too(tmp_path):
+    """Crux's queues need at least 5 minutes (resources_min.walltime); debug at least 1 node."""
+    wf = workflow(tmp_path)
+    (wf / "plain.sh").write_text("#!/bin/bash\necho hi\n")
+    jobs, _ = adopt.plan(wf / "plain.sh", [], test_site("crux"), sets=["resources.walltime=2m"])
+    assert any("queue debug needs at least 5 min; 2m requested" in w for w in jobs[0].request.warnings)
+    jobs, _ = adopt.plan(wf / "plain.sh", [], test_site("crux"), sets=["resources.walltime=10m"])
+    assert not any("needs at least" in w for w in jobs[0].request.warnings)
+
+
 def test_your_own_batch_script_sets_the_resources(tmp_path):
     """--batch FILE / a script with #SBATCH or #PBS lines: its resources are kept (Crux: select and
     walltime) and checked (Perlmutter: 256 CPUs on the shared QoS)."""
