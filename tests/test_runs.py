@@ -964,3 +964,92 @@ def test_the_watch_shows_a_project_limit_when_there_is_no_users(tmp_path):
     d.on_pass(views)
     beat = [line for line in stream.getvalue().splitlines() if "passes every" in line][0]
     assert "crux workq 2/10 running (project limit)" in beat, beat
+
+
+def test_the_watch_says_when_the_facility_goes_down_and_comes_back(tmp_path):
+    """Crux went offline on 12-18 and the watch only showed the jobs queued. Now it asks the facility
+    status API every facility_every_s: a change is said at once, the heartbeat and the running block
+    say it first while the site is not up, and an unreadable API is said once."""
+    from ferret.facility import FacilityStatus
+    states = iter([
+        FacilityStatus(api="x", verdict="up"),
+        FacilityStatus(api="x", verdict="down", active=[{"name": "Crux outage", "type": "unplanned", "status": "down",
+                                                         "start": "2026-12-18T14:55:00+00:00", "end": None,
+                                                         "resolution": "unresolved", "resources": ["Crux"]}]),
+        FacilityStatus(api="x", verdict="down", active=[{"name": "Crux outage", "type": "unplanned", "status": "down",
+                                                         "start": "2026-12-18T14:55:00+00:00", "end": None,
+                                                         "resolution": "unresolved", "resources": ["Crux"]}]),
+        FacilityStatus(api="x", error="URLError: timed out"),
+        FacilityStatus(api="x", error="URLError: timed out"),
+        FacilityStatus(api="x", verdict="up"),
+    ])
+    d, out, stream = _display(tmp_path, heartbeat=1, running_every_s=1, queue_of=lambda v: "workq-route",
+                              facility_of=lambda site: next(states), facility_every_s=1)
+    views = {"a": _v("a", "ALCF_CRUX", "submitted", job_id="1", created_at="2026-12-18T12:00:00+00:00")}
+    d.on_pass(views)                                                        # up: nothing said
+    assert "facility" not in stream.getvalue()
+    d.facility["crux"]["checked"] -= 5
+    d.on_pass(views)
+    text = stream.getvalue()
+    assert "crux         facility DOWN: Crux outage since 14:55 UTC, end not announced" in text
+    d.facility["crux"]["checked"] -= 5
+    d.on_pass(views)                                                        # still down: not said again
+    assert stream.getvalue().count("facility DOWN:") == 1
+    beat = [line for line in stream.getvalue().splitlines() if "passes every" in line][-1]
+    assert "crux facility DOWN since" in beat and "(Crux outage since 14:55 UTC" in beat and "workq-route" in beat
+    assert any("crux facility DOWN since" in line for line in d.running_lines())
+    for _ in range(2):                                                      # unreadable twice: said once
+        d.facility["crux"]["checked"] -= 5
+        d.on_pass(views)
+    assert stream.getvalue().count("facility status unknown: URLError: timed out") == 1
+    d.facility["crux"]["checked"] -= 5
+    d.on_pass(views)
+    assert "crux         facility UP again" in stream.getvalue()
+    assert stream.getvalue().count("(details in the watch log)") == 3            # down, unknown, up
+    log = out.path.read_text()
+    assert "crux facility status    = DOWN" in log and "NOW  [unplanned] Crux outage" in log
+
+
+def test_no_facility_check_when_off(tmp_path):
+    called = []
+    d, out, stream = _display(tmp_path, facility_of=lambda s: called.append(s), facility_every_s=0)
+    d.on_pass({"a": _v("a", "ALCF_CRUX", job_id="1")})
+    assert called == []
+
+
+def test_the_watch_says_briefly_when_no_job_states_come_from_a_site(tmp_path):
+    """GlobusIRI's monitor calls failing for a site's runs (its 'monitor <run>: <error>' lines, error
+    views, or Ferret's whole pass failing) for contact_after_s: one brief line pointing to the log,
+    a note in the heartbeat, and one line when states come in again. The failing lines stay in the log."""
+    d, out, stream = _display(tmp_path, heartbeat=1, contact_after_s=0)
+    views = {"a": _v("a", "ALCF_CRUX", "submitted", job_id="1"), "b": _v("b", "NERSC_Perlmutter", job_id="2")}
+    d.on_pass(views)
+    out.backend("[globusiri] monitor a: ConnectionError: HTTPSConnectionPool(host='api.alcf.anl.gov'): timed out")
+    text = stream.getvalue()
+    assert "crux         no job states from GlobusIRI since" in text and "(1 failed call(s); last: ConnectionError" in text
+    assert "(details in the watch log)" in text and "[globusiri] monitor a" not in text      # the detail: log only
+    assert "[globusiri] monitor a: ConnectionError" in out.path.read_text()
+    d.on_pass({"a": _v("a", "ALCF_CRUX", status="error: ConnectionError"), "b": views["b"]})   # still failing
+    assert "coming in again" not in stream.getvalue()
+    assert stream.getvalue().count("no job states from GlobusIRI") == 1                       # said once
+    beat = [line for line in stream.getvalue().splitlines() if "passes every" in line][-1]
+    assert "crux no job states since" in beat and "perlmutter" in beat
+    assert d.views["a"]["status"] == "active"                                                 # the last state kept
+    d.on_pass(views)                                                                          # states again
+    assert "crux         job states coming in again (none for" in stream.getvalue()
+    # Ferret's whole monitor pass failing: every site with runs going, the line itself to the log only
+    out.backend("[ferret] monitor pass failed (OSError: Network is unreachable); again in 60 s")
+    text = stream.getvalue()
+    assert "perlmutter   no job states from GlobusIRI" in text and "[ferret] monitor pass failed" not in text
+    assert "[ferret] monitor pass failed (OSError" in out.path.read_text()
+
+
+def test_a_short_hiccup_is_not_said(tmp_path):
+    d, out, stream = _display(tmp_path, contact_after_s=300)
+    views = {"a": _v("a", "ALCF_CRUX", job_id="1")}
+    d.on_pass(views)
+    out.backend("[globusiri] monitor a: ReadTimeout: read timed out")
+    d.on_pass(views)                                            # the pass it failed in
+    d.on_pass(views)                                            # the next: fine
+    assert "no job states" not in stream.getvalue() and "coming in again" not in stream.getvalue()
+    assert d.contact == {}

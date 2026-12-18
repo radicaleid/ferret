@@ -16,11 +16,27 @@
                (from the pass that first saw it running; a job already running when the watch began
                is shown as "at least", with its time since submission)
 
+    facility   every `facility_every_s` (default 10 min), for each site with runs still going: the
+               facility's status (facility.check: the IRI status API). A change is said as it
+               happens, under the pass's time stamp ("crux facility DOWN: <incident> since 08:55,
+               end not announced", "crux facility UP again (was down 2.4 h)"); while a site is not up,
+               the heartbeat and the running block say so first. A status API that cannot be read
+               is said once (then again only when the error changes).
+    contact    GlobusIRI not getting job states from a site (its monitor call fails for the site's
+               runs, or Ferret's whole monitor pass fails) for `contact_after_s` (default 5 min):
+               said once, briefly, and again when states come in ("crux no job states since 09:02
+               (6 failed passes)", "crux job states coming in again (none for 2.1 h)"); the
+               heartbeat says so first meanwhile. The failing lines themselves go only to the log.
+
+Facility and contact lines are one line each, ending "(details in the watch log)": the full facility
+report and every failed call are written to the log, whose path the start block gives.
+    end        a table of the runs that ended during the watch, grouped by site, with totals
+
 Queues: a run's queue and the queues' limits come from `queue_of(view)` and `queue_limits(site,
 queue)` (cli/runs_cmd.queue_namer: the job file, the site profile). Without them, by site only.
 "Queued" is a job the scheduler has and has not started; a run with no scheduler job yet (uploading,
-submit retries) counts as "submitting".
-    end        a table of the runs that ended during the watch, grouped by site, with totals
+submit retries) counts as "submitting". The facility's status comes from `facility_of(site)`
+(cli/runs_cmd.facility_checker); without it, none is checked.
 
 Everything also goes to a log file (always, with UTC times); `silent` prints nothing to the
 terminal. The backend's own lines (GlobusIRI's daemon) go only to the log unless `show_backend`;
@@ -41,6 +57,12 @@ from .timeutil import parse_iso, span_rough
 
 PASS_TIMES_KEPT = 6                 # the gap shown is the median of the last few passes
 RUNNING_EVERY_S = 30 * 60           # how often the watch says how long each running job has run
+FACILITY_EVERY_S = 10 * 60          # how often the watch asks each site's facility status API
+CONTACT_AFTER_S = 5 * 60            # failing this long before "no job states from <site>" is said
+LOG_POINTER = "(details in the watch log)"
+# a failed monitor call: GlobusIRI's per-run "monitor <run_id>: <error>" line, or Ferret's whole pass
+MONITOR_RUN_FAILED_RE = re.compile(r"^\[globusiri\] monitor (\S+?):? (.+)$")
+MONITOR_PASS_FAILED = "[ferret] monitor pass failed"
 
 JOB_ID_RE = re.compile(r"\bjob (\d[\w.\-]*)")
 
@@ -76,6 +98,8 @@ class Output:
         self.silent, self.show_backend = silent, show_backend
         self.stream = stream or sys.stderr
         self.job_runs: dict[str, str] = {}             # scheduler job id -> run id (from the views)
+        self.trouble_hook = None                       # line -> True when it is a failed monitor call
+        self.facility_hook = None
 
     def _log(self, text: str) -> None:
         stamp = f"{_now():%Y-%m-%d %H:%M:%S} UTC "
@@ -88,9 +112,16 @@ class Output:
         if not self.silent:
             print(text, file=self.stream, flush=True)
 
+    def log_only(self, text: str) -> None:
+        """For the log alone: the details behind a brief terminal line."""
+        self._log(text)
+
     def backend(self, text: str) -> None:
         """A line from the backend's loop: GlobusIRI's own lines go to the log (and to the terminal
-        with show_backend), with the run id added when they name a job; Ferret's go to both."""
+        with show_backend), with the run id added when they name a job; Ferret's go to both, except a
+        failed monitor pass, which the display counts and says briefly (trouble_hook)."""
+        if self.trouble_hook and self.trouble_hook(text) and not text.startswith("[globusiri]"):
+            return self._log(text)
         if not text.startswith("[globusiri]"):
             return self.say(text)
         m = JOB_ID_RE.search(text)
@@ -129,12 +160,31 @@ def phase(st: dict) -> str:
     return now
 
 
+def facility_text(st) -> str:
+    """The incidents happening now, short: 'Crux outage since 08:55, end not announced'; or the
+    resources not up when no incident says why."""
+    from datetime import timezone as tz
+
+    from .timeutil import parse_iso
+    parts = []
+    for inc in getattr(st, "active", None) or []:
+        start, end = parse_iso(inc.get("start")), parse_iso(inc.get("end"))
+        when = f" since {start.astimezone(tz.utc):%H:%M} UTC" if start else ""
+        until = f", until {end.astimezone(tz.utc):%m-%d %H:%M} UTC" if end else ", end not announced"
+        parts.append(f"{inc.get('name')}{when}{until}")
+    if not parts:
+        parts = [f"{r['name']} {r['status']}" for r in getattr(st, "resources", None) or []
+                 if r.get("status") in ("down", "degraded")]
+    return "; ".join(parts)
+
+
 class WatchDisplay:
     """Turns each pass's views into the lines described above (see the module docstring)."""
 
     def __init__(self, out: Output, poll_s: int, mode: str, heartbeat: int = 10, detail: bool = False,
                  site_of=None, not_watched: int = 0, running_every_s: int = RUNNING_EVERY_S,
-                 queue_of=None, queue_limits=None):
+                 queue_of=None, queue_limits=None, facility_of=None, facility_every_s: int = FACILITY_EVERY_S,
+                 contact_after_s: int = CONTACT_AFTER_S):
         self.out, self.poll_s, self.mode = out, poll_s, mode
         self.running_every_s = running_every_s         # 0: no running-time report
         self.running_since: dict[str, tuple[datetime, bool]] = {}  # run -> (first seen running, seen start)
@@ -144,6 +194,13 @@ class WatchDisplay:
         self.queue_of = queue_of or (lambda view: None)                  # None: by site only
         self.queue_limits = queue_limits or (lambda site, queue: {})
         self.not_watched = not_watched
+        self.facility_of = facility_of                   # site -> facility.FacilityStatus | None
+        self.facility_every_s = facility_every_s         # 0: not checked
+        self.facility: dict[str, dict] = {}              # site -> {verdict, since, error, checked, text}
+        self.contact_after_s = contact_after_s
+        self.contact: dict[str, dict] = {}               # site -> {since, first, last_pass, count, said, error}
+        self.passes_done = 0                             # failures are noted with the pass they belong to
+        out.trouble_hook = self.note_trouble
         self.last: dict[str, str] = {}                 # run -> label at the last pass
         self.last_error: dict[str, str] = {}           # run -> the retry error said last
         self.views: dict[str, dict] = {}               # run -> latest view (active and ended)
@@ -180,6 +237,10 @@ class WatchDisplay:
         ended_now: dict[tuple, list[str]] = {}          # (site, reason) -> runs that ended that way
         retry_groups: dict[tuple, list[str]] = {}       # (site, error) -> runs newly retrying with it
         for run_id, st in views.items():
+            if str(st.get("status") or "").startswith("error"):
+                # GlobusIRI could not read this run's state now: keep the last one (note_trouble counts it)
+                self.note_trouble(f"[globusiri] monitor {run_id}: {st['status']}", logged=False, at=pass_time)
+                continue
             self.views[run_id] = st
             if run_id in self.ended:
                 continue
@@ -207,7 +268,9 @@ class WatchDisplay:
                 self.last_error[run_id] = key
             else:
                 self.last_error.pop(run_id, None)
-        lines = self._lines(changes, ended_now, retry_groups)
+        lines = (self._facility_lines(pass_time) + self._contact_back()
+                 + self._lines(changes, ended_now, retry_groups))
+        self.passes_done += 1
         if lines:
             self.quiet_passes = 0
             stamp = f"{_now():%H:%M}"
@@ -222,6 +285,96 @@ class WatchDisplay:
             for line in self.running_lines():
                 self.out.say(line)
 
+    # ------------------------------------------------------------------ the facility's status
+    def _facility_lines(self, pass_time: float) -> list[str]:
+        """Ask each site with runs still going for its facility status, when due; a line for each
+        site whose status changed (none for a first check that finds it up)."""
+        if not self.facility_of or not self.facility_every_s:
+            return []
+        going = {self.site_of(st) for r, st in self.views.items() if r not in self.ended}
+        lines = []
+        for site in sorted(going):
+            seen = self.facility.get(site)
+            if seen and pass_time - seen["checked"] < self.facility_every_s:
+                continue
+            try:
+                st = self.facility_of(site)
+            except Exception as exc:                       # a status check never stops the watch
+                st, err = None, f"{type(exc).__name__}: {exc}"
+            else:
+                err = (st.error if st is not None else None) or None
+            verdict = st.verdict if st is not None else "unknown"
+            now = {"verdict": verdict, "error": err, "checked": pass_time,
+                   "since": seen["since"] if seen and seen["verdict"] == verdict else _now(),
+                   "text": facility_text(st) if st is not None else ""}
+            self.facility[site] = now
+            line = self._facility_change(site, seen, now)
+            if line:
+                lines.append(f"{line}  {LOG_POINTER}")
+                if st is not None:                          # the full report, for the log only
+                    from .facility import to_lines
+                    for detail in to_lines(st):
+                        self.out.log_only(f"  {site} {detail}")
+                elif err:
+                    self.out.log_only(f"  {site} facility check failed: {err}")
+        return lines
+
+    def _facility_change(self, site: str, seen: dict | None, now: dict) -> str | None:
+        before = seen["verdict"] if seen else None
+        if now["verdict"] == "unknown":
+            # said once, and again when the reason changes (not on every check)
+            if seen and before == "unknown" and seen["error"] == now["error"]:
+                return None
+            return f"{site:<12} facility status unknown: {now['error'] or 'no resource reports a state'}"
+        if before == now["verdict"] or (before is None and now["verdict"] == "up"):
+            return None
+        if now["verdict"] == "up":
+            was = f" (was {before} for {took(seen['since'].isoformat())})" if seen and before != "unknown" else ""
+            return f"{site:<12} facility UP again{was}"
+        return f"{site:<12} facility {now['verdict'].upper()}{': ' + now['text'] if now['text'] else ''}"
+
+    # ------------------------------------------------------------------ contact with the site
+    def note_trouble(self, text: str, logged: bool = True, at: float | None = None) -> bool:
+        """A failed monitor call (backend line or error view): count it for its site, and say once,
+        briefly, when a site has had no job states for contact_after_s. True when it was one."""
+        m = MONITOR_RUN_FAILED_RE.match(text)
+        if m and m.group(1) in self.views:
+            sites, error = {self.site_of(self.views[m.group(1)])}, m.group(2)
+        elif text.startswith(MONITOR_PASS_FAILED):
+            sites = {self.site_of(st) for r, st in self.views.items() if r not in self.ended}
+            error = text[len(MONITOR_PASS_FAILED):].strip(" ();")
+        else:
+            return False
+        now_t = time.monotonic() if at is None else at
+        for site in sites:
+            c = self.contact.setdefault(site, {"since": _now(), "first": now_t, "count": 0, "said": False})
+            # one failed call can come twice (GlobusIRI's line, then the run's error view): count the line
+            c.update(last_pass=self.passes_done, error=error,
+                     count=c["count"] + (1 if logged or not c["count"] else 0))
+            if not c["said"] and now_t - c["first"] >= self.contact_after_s:
+                c["said"] = True
+                self.out.say(f"{_now():%H:%M} {site:<12} no job states from GlobusIRI since {c['since']:%H:%M} "
+                             f"({c['count']} failed call(s); last: {short_error(error, 80)})  {LOG_POINTER}")
+        return True
+
+    def _contact_back(self) -> list[str]:
+        """Sites with no failed call in this pass (failures between two passes belong to the next)."""
+        lines = []
+        for site, c in list(self.contact.items()):
+            if c["last_pass"] >= self.passes_done:
+                continue                                    # it failed in this pass too
+            del self.contact[site]
+            if c["said"]:
+                lines.append(f"{site:<12} job states coming in again (none for {took(c['since'].isoformat())})")
+        return lines
+
+    def _facility_note(self, site: str) -> str:
+        """'DOWN since 09:02 (...)' for a site whose facility is not up, else ''."""
+        f = self.facility.get(site)
+        if not f or f["verdict"] in ("up", "unknown"):
+            return ""
+        return f"{f['verdict'].upper()} since {f['since']:%H:%M}" + (f" ({f['text']})" if f["text"] else "")
+
     def running_lines(self) -> list[str]:
         """Each running job (how long it has run, longest first) and each queued job (how long it has
         waited), grouped by site and queue, with the queue's counts against its per-user limits."""
@@ -233,6 +386,8 @@ class WatchDisplay:
         head = f"running ({n['running']})" + (f", queued ({n['queued']})" if n["queued"] else "")
         lines = [f"{_now():%H:%M} {head}:"]
         for site, runs in self._by_site(going).items():
+            if note := self._facility_note(site):
+                lines.append(f"      {site} facility {note}")
             for queue, qruns in self._by_queue(runs).items():
                 counts = self._queue_counts(site, queue, qruns, ("running", "queued"))
                 lines.append(f"      {site} {queue}: {counts}" if queue else f"      {site}")
@@ -386,7 +541,13 @@ class WatchDisplay:
             for queue, qruns in self._by_queue(runs).items():
                 text = self._queue_counts(site, queue, qruns, waits=True)
                 texts.append(f"{queue} {text}" if queue else text)
-            parts.append(f"{site} " + " · ".join(texts))
+            notes = []                                      # what is wrong at the site, first
+            if facility := self._facility_note(site):
+                notes.append(f"facility {facility}")
+            c = self.contact.get(site)
+            if c and c["said"]:
+                notes.append(f"no job states since {c['since']:%H:%M}")
+            parts.append(f"{site} " + "".join(f"{n} · " for n in notes) + " · ".join(texts))
         parts.append(f"{len(self.ended)} ended so far")
         return " │ ".join(parts)
 
