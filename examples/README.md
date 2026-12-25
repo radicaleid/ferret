@@ -55,14 +55,14 @@ Run these first, each with `MODE=dry-run` before the real submit. `SITE` picks t
 | Example | What it checks |
 |---|---|
 | [run_hello.sh](smoke/run_hello.sh) | the smallest real job ([hello_job.sh](smoke/hello_job.sh): host, CPUs, memory, one file back): login, project, queue, run area and results, with no container or `/cvmfs` |
-| [run_fullsim.sh](spot/run_fullsim.sh) | the Athena test job: SPOT's [FullSim_ttbar_mt_SPOT.sh](spot/FullSim_ttbar_mt_SPOT.sh) (Sim_tf, EVNT to HITS) with [spot_numa.sh](spot/spot_numa.sh), both unchanged; set `ATHENA_RELEASE`. The job ends OK even when Sim_tf fails: its exit code is in `__exitcode` in the results |
+| [run_fullsim.sh](spot/run_fullsim.sh) | the Athena test job: SPOT's [FullSim_ttbar_mt_SPOT.sh](spot/FullSim_ttbar_mt_SPOT.sh) (Sim_tf, EVNT to HITS) with [spot_numa.sh](spot/spot_numa.sh), both unchanged; set `ATHENA_RELEASE`. Sim_tf's exit code is recorded, not the job's (`--payload-exit log --payload-exit-file __exitcode`) |
 
 ```bash
 MODE=dry-run SITE=perlmutter bash examples/smoke/run_hello.sh
              SITE=perlmutter bash examples/smoke/run_hello.sh
 MODE=dry-run SITE=perlmutter ATHENA_RELEASE=25.0.40 bash examples/spot/run_fullsim.sh
              SITE=perlmutter ATHENA_RELEASE=25.0.40 bash examples/spot/run_fullsim.sh
-ferret status <run id> --watch     # then Sim_tf's exit code: task_0/work/__exitcode in the results
+ferret status <run id> --watch     # ends with a `payload:` line: Sim_tf's exit code
 ```
 
 ## ATLAS software (`atlas/`)
@@ -73,7 +73,7 @@ project's own paths"); `ferret --site crux vet` says what is missing.
 | Example | Site | What it shows |
 |---|---|---|
 | [crux_pytorch.sh](atlas/crux_pytorch.sh) | Crux | PyTorch from an ATLAS nightly in the el9 image, `/cvmfs` mounted by cvmfsexec; full record and CVMFS logs; 1 h |
-| [crux_athena_art_test.sh](atlas/crux_athena_art_test.sh) | Crux | an Athena ART test from the nightly; its transform logs and HITS file in `results.tgz`; full mode, with the Frontier client's debug log (`FRONTIER_LOG_LEVEL=debug`, in `task_0/work/frontier.log`) |
+| [crux_athena_art_test.sh](atlas/crux_athena_art_test.sh) | Crux | an Athena ART test from the nightly; its transform logs and HITS file in `results.tgz`; full mode, with the Frontier client's debug log (`FRONTIER_LOG_LEVEL=debug`, in `task_0/work/frontier.log`); the test's exit code is recorded, not the job's (`--payload-exit log`) |
 | [perlmutter_fastchain.sh](atlas/perlmutter_fastchain.sh) | Perlmutter | the FastChain test in the ATLAS el9 container (ALRB); two `--setup` lines in order |
 | [perlmutter_pytorch_alrb.sh](atlas/perlmutter_pytorch_alrb.sh) | Perlmutter | PyTorch from an ATLAS nightly in the ATLAS el9 container (ALRB) |
 

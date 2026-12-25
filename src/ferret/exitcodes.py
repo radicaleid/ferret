@@ -26,6 +26,7 @@ class CLI(IntEnum):
 
 class JOB(IntEnum):
     """Job-script exit codes (adopt_batch.sh.j2)."""
+    PAYLOAD_EXIT_MISSING = 87  # --payload-exit propagate: the script's --payload-exit-file was not written (job format 41)
     CVMFS_MOUNT_TIMEOUT = 88  # /cvmfs had not started the script after cvmfs.mount_timeout_s (job format 36)
     NO_ALIEN_CACHE = 89       # the alien cache (cvmfs.cache.alien) is missing or not usable (job format 32)
     CVMFS_NOT_MOUNTED = 90    # cache mode task: a task's own /cvmfs did not mount (job format 32)

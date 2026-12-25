@@ -510,8 +510,11 @@ All of them are in `src/ferret/exitcodes.py`; the job templates get the job code
 
 A `--dry-run` exits with the same codes: 0 when its checks pass, 1 when it could not check (an `adopt` script that would have to run here), 3 when a token is not valid and cannot be refreshed, 5 when the real submit would stop at warnings.
 
+The job's exit code is the script's own, unless `adopt --payload-exit log` asks Ferret to record it instead (README, "The script's own exit code"); the job codes below are Ferret's own in either case.
+
 | Job (on the facility) | Ferret stopped the job because |
 |---|---|
+| 87 | `--payload-exit propagate --payload-exit-file FILE`: the script never wrote FILE (job format 41) |
 | 88 | `/cvmfs` had not started the script after `cvmfs.mount_timeout_s` (job format 36) |
 | 89 | the alien cache (`cvmfs.cache.alien`) is missing or not usable (job format 32) |
 | 90 | cache mode `task`: a task's own `/cvmfs` did not mount (job format 32) |

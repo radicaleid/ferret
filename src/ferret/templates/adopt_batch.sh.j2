@@ -281,6 +281,81 @@ else
            esac ;;
     esac
 fi
+
+# ---- the script's own exit code (adopt --payload-exit log, --payload-exit-file; ferret/payload_exit.py) --
+# Only when one of them is set: the script then runs through a small runner, which records the
+# script's code (or the one it wrote to its exit file) per task. Ferret's own failures (setup 98,
+# container, /cvmfs) happen outside the runner, so they still fail the job; a script that exits 98 is
+# recorded as the script's. The task ends with:
+#   log        0, unless Ferret stopped the task (walltime_stop's signal): then the script's code
+#   propagate  the recorded code; {{ job_exit.payload_exit_missing }} when the exit file is missing; 1 for a
+#              code outside 0-255 (the real number stays in the record)
+if [ "${FERRET_PAYLOAD_EXIT:-propagate}" = log ] || [ -n "${FERRET_PAYLOAD_EXIT_FILE:-}" ]; then
+    PAYLOAD_RUNNER="$SCRATCH/payload_exit.$RANK.sh"
+    {
+        echo '#!/bin/bash'
+        echo "# Written by $0: run the job's script (\"\$@\"), then record its exit code."
+        # the job's settings, written in (not read from the environment, which a container may not pass)
+        printf 'mode=%q exit_file=%q\n' "${FERRET_PAYLOAD_EXIT:-propagate}" "${FERRET_PAYLOAD_EXIT_FILE:-}"
+        cat <<'PAYLOAD_EXIT'
+task="${FERRET_TASK:-0}" task_dir="${FERRET_TASK_DIR:-$PWD}"
+# A walltime stop signals the whole task (the script too). The runner notes it and waits for the
+# script, so the code is still recorded. (A trap with a handler, not an ignored signal: the script
+# must not inherit an ignored TERM.)
+stopped=0
+trap 'stopped=1' TERM INT HUP USR1 USR2
+if [ -n "$exit_file" ]; then
+    case "$exit_file" in /*) path="$exit_file" ;; *) path="$task_dir/$exit_file" ;; esac
+    rm -f "$path"                                  # a file left by an earlier attempt is not this run's
+fi
+
+"$@"
+script_rc=$?
+
+code=$script_rc source=script
+if [ -n "$exit_file" ]; then
+    first=$(head -n 1 "$path" 2>/dev/null | tr -d '[:space:]')
+    if [[ "$first" =~ ^-?[0-9]+$ ]] && ! { [ "$first" = 0 ] && [ "$script_rc" != 0 ]; }; then
+        code=$first source=exit_file
+    elif [[ "$first" =~ ^-?[0-9]+$ ]]; then
+        source="script, exit_file said 0"           # the script failed after writing it
+    elif [ "$script_rc" != 0 ]; then
+        source="script, exit_file missing"          # crashed or killed before it wrote the file
+    else
+        code=missing source=missing
+    fi
+fi
+
+printf '%s\n' "$code" > "$task_dir/ferret_payload_exit.$task" 2>/dev/null
+if [ -n "${FERRET_PAYLOAD_EXIT_TSV:-}" ]; then     # this task's own file; set only when the job record is on
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$task" "$(hostname -s)" "$code" "$source" "$script_rc" "$mode" \
+        "$exit_file" > "$FERRET_PAYLOAD_EXIT_TSV" 2>/dev/null
+fi
+
+say() { echo "[ferret batch] task $task: payload exit $code ($source)$1" >&2; }
+if [ "$mode" = log ]; then
+    if [ "$stopped" = 1 ]; then
+        say "; Ferret stopped the task, so it ends with the script's $script_rc"
+        exit "$script_rc"
+    fi
+    say "; logged only, the job goes on (--payload-exit log)"
+    exit 0
+fi
+if [ "$code" = missing ]; then
+    say "; the task ends with {{ job_exit.payload_exit_missing }} (no exit file)"
+    exit {{ job_exit.payload_exit_missing }}
+fi
+if [ "$code" -lt 0 ] || [ "$code" -gt 255 ]; then
+    say "; outside 0-255, so the task ends with 1"
+    exit 1
+fi
+say ""
+exit "$code"
+PAYLOAD_EXIT
+    } > "$PAYLOAD_RUNNER"
+    log "the script's exit code: ${FERRET_PAYLOAD_EXIT:-propagate}${FERRET_PAYLOAD_EXIT_FILE:+, read from $FERRET_PAYLOAD_EXIT_FILE}"
+    SCRIPT=(bash "$PAYLOAD_RUNNER" "${SCRIPT[@]}")
+fi
 RUN=(env ${LOGIN_ENV:+BASH_ENV="$LOGIN_ENV"} "${SCRIPT[@]}")
 
 # ---- the site's network inside the container ----------------------------------------------------
@@ -492,7 +567,8 @@ wrote_nothing_here() {   # <task> <exit code>: a task that left no file in its o
     # sign of that, not for a script that only prints (its output is in its log, outside work/): the
     # task failed, or files appeared in the job's own folder during the job.
     [ "$OWN_DIR" = 1 ] && [ -n "$TASK_WORK" ] && [ -d "$TASK_WORK" ] || return 0
-    [ -n "$(find "$TASK_WORK" -mindepth 1 ! -type l ! -path "$TASK_WORK/$PAYLOAD_NAME" -print -quit 2>/dev/null)" ] && return 0
+    [ -n "$(find "$TASK_WORK" -mindepth 1 ! -type l ! -path "$TASK_WORK/$PAYLOAD_NAME" \
+        ! -name 'ferret_payload_exit.*' -print -quit 2>/dev/null)" ] && return 0    # (the payload runner's file)
     local sign elsewhere
     elsewhere=$(new_in_job_folder)
     if [ -n "$elsewhere" ]; then
@@ -530,6 +606,13 @@ start_task() {      # <local number>: one task in the background
         # outlive the task, to note its code; a walltime signal goes on to all of the task's processes
         trap '[ -n "$tpid" ] && kill -TERM -- "-$tpid" "$tpid" 2>/dev/null' TERM INT HUP
         export FERRET_TASK=$task FERRET_LOCAL_TASK=$i TMPDIR="$BASE_TMP/ferret_task$task"
+        # the payload runner's line for the job record: only when the record is on (jobinfo/ exists),
+        # one file per task (tasks on several nodes never append to one file on a shared file system)
+        if [ -d "$JOBINFO" ] && mkdir -p "$JOBINFO/payload_exit" 2>/dev/null; then
+            export FERRET_PAYLOAD_EXIT_TSV="$JOBINFO/payload_exit/$task.tsv"
+        else
+            unset FERRET_PAYLOAD_EXIT_TSV
+        fi
         mkdir -p "$TMPDIR"
         # Each task runs in a session of its own (setsid), so it and everything it starts can be
         # signalled together (walltime_stop), and what it leaves running when it ends is stopped here.

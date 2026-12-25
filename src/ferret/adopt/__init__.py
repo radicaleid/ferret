@@ -86,13 +86,14 @@ def plan(script: str | Path, args: list[str] | None, site: dict, *, cwd: str | N
          batch_file: str | None = None, presets: list[str] | None = None,
          record: bool = False, label: bool = True,
          results: dict | None = None, outputs: dict | None = None,
-         stop: dict | None = None) -> tuple[list[Adopted], str]:
+         stop: dict | None = None, payload_exit: dict | None = None) -> tuple[list[Adopted], str]:
     """Capture (or read) the submissions and build their GlobusIRI jobs.
     mode: auto | capture | direct | payload (auto: see batch.classify; only `capture` runs the script here).
     outputs: what the jobs write (ferret.outputs.resolve()); without it, the configured outputs with
     the older switches on top (record = level full, label=False = no line stamping,
     results={"enabled": False} = no results.tgz). `results` also carries the results.tgz limits.
-    stop: per-job changes to defaults.yaml walltime_stop ({"before": "0"} turns it off)."""
+    stop: per-job changes to defaults.yaml walltime_stop ({"before": "0"} turns it off).
+    payload_exit: what happens to the script's exit code (ferret.payload_exit.resolve()); None = propagate."""
     from .. import outputs as O
     from .. import resources as RN
     sets = RN.translate_sets(sets)                 # --set resources.<Ferret name> -> GlobusIRI's key
@@ -129,7 +130,7 @@ def plan(script: str | Path, args: list[str] | None, site: dict, *, cwd: str | N
         if repeated[name] > 1:                    # a loop that submits several jobs of one name
             name = f"{name}-{call.index:02d}"
         job, req = build(call, site, name, placement, container, stageout, results=results, outputs=outputs,
-                         stop=stop)
+                         stop=stop, payload_exit=payload_exit)
         apply_sets(job, sets or [])
         cpus_per_task = RN.apply_cpus_per_task(job["resources"], set_resource_keys(sets))   # -> per node
         # the scheduler account: the job's own (-A, --set resources.project) or GlobusIRI's, never Ferret's
@@ -252,6 +253,9 @@ def describe(a: Adopted) -> list[str]:
     if req.stop is not None or req.command_context.get("call") and req.command_context["call"].batch:
         from ..early_stop import describe as describe_stop
         lines.append(f"  stop    : {describe_stop(req.stop)}")
+    if req.payload_exit is not None:
+        from ..payload_exit import describe as describe_payload_exit
+        lines.append(f"  exit    : {describe_payload_exit(req.payload_exit)}")
     if req.container:
         lines.append(f"  container: {req.container}")
     if req.interpreter:

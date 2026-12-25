@@ -135,7 +135,10 @@ RUN_DIR_VAR = "FERRET_RUN_DIR"
 #          <cache>/.ferret/users/<run>.node<N> (refreshed; removed at the end), seen by the upkeep
 #   40     log.cvmfs_server: the pinned server is asked inside the container by the job's first mount
 #          (was: on the host by node 0), with curl's exit code and message; no DIRECT warning for the pin
-JOB_FORMAT = 40
+#   41     --payload-exit log / --payload-exit-file: the script runs through a small runner that records
+#          its exit code per task (task folder ferret_payload_exit.<task>, jobinfo/payload_exit/<task>.tsv); in log
+#          mode the task then ends with 0 (unless Ferret stopped it); propagate: 87 for a missing exit file. Default cvmfs.cache.lustre_root is per user
+JOB_FORMAT = 41
 # With several tasks in a job each line of their output starts with "<task>| " (written by the site
 # batch script's task starter); the job script's stamping reads it (TASK_LABEL_RE) and writes
 # "[task <task>]" instead. One place for both sides.
