@@ -4,9 +4,10 @@ Working jobs for ALCF Crux and NERSC Perlmutter, each one short script with the 
 beside it. Run them from anywhere; they find their payloads through `env.sh`.
 
 ```bash
-MODE=show   bash examples/atlas/crux_pytorch.sh     # list the job (ferret adopt show); nothing submitted
-MODE=render bash examples/atlas/crux_pytorch.sh     # write the GlobusIRI bundle; nothing submitted
-            bash examples/atlas/crux_pytorch.sh     # submit
+MODE=show    bash examples/atlas/crux_pytorch.sh    # list the job (ferret adopt show); nothing submitted
+MODE=dry-run bash examples/atlas/crux_pytorch.sh    # check everything, print what would be submitted; nothing written
+MODE=render  bash examples/atlas/crux_pytorch.sh    # write the GlobusIRI bundle; nothing submitted
+             bash examples/atlas/crux_pytorch.sh    # submit
 ferret status <run id> --watch                 # follow it (the submit prints the run id)
 ferret record <run id>                         # what it used: time, CPU, memory, nodes, storage
 ```
@@ -21,7 +22,7 @@ in the job's run directory on the facility (`tail -f` it).
 | Variable (in `env.sh`) | What | Default |
 |---|---|---|
 | `PYTORCH_TRAINING` | [pytorch/train_fake_fashion_mnist.py](pytorch/train_fake_fashion_mnist.py): a small CNN on fake FashionMNIST-like data, CPU only, no download | shipped here |
-| `ATHENA_TEST` | the RUN3 FullG4MT ttbar ART test of an Athena nightly | its path on `/cvmfs/atlas-nightlies.cern.ch` |
+| `ATHENA_TEST` | the RUN3 FullG4MT ttbar ART test of an Athena nightly | none: set it to the test's path on `/cvmfs/atlas-nightlies.cern.ch` (`env.sh` shows the pattern) |
 | `FASTCHAIN_TEST` | the FastChain ACTS/Fatras ttbar test | none: set it to your copy (the example stops and says so) |
 | `GLOBUSIRI_JOBS` | GlobusIRI's example job files | `$GLOBUSIRI_WORK_DIR/jobs` |
 
@@ -45,6 +46,24 @@ for t in 0 1 2 3; do FERRET_TASK=$t python3 train_fake_fashion_mnist.py --write-
 Put the inputs next to the script (they are uploaded with it); each task finds them in its
 `task_<N>/work/`. `metrics.json` names the input, the node and the task. `tests/test_torch.py` runs
 this as a 2 x 2 job wherever PyTorch is (on Perlmutter: `module load pytorch && pytest tests/test_torch.py`).
+
+## Start here: test jobs for a new setup (`smoke/`, `spot/`)
+
+Run these first, each with `MODE=dry-run` before the real submit. `SITE` picks the site profile
+(default `$FERRET_SITE`, else crux); your project comes from GlobusIRI's `sites.yaml`.
+
+| Example | What it checks |
+|---|---|
+| [run_hello.sh](smoke/run_hello.sh) | the smallest real job ([hello_job.sh](smoke/hello_job.sh): host, CPUs, memory, one file back): login, project, queue, run area and results, with no container or `/cvmfs` |
+| [run_fullsim.sh](spot/run_fullsim.sh) | the Athena test job: SPOT's [FullSim_ttbar_mt_SPOT.sh](spot/FullSim_ttbar_mt_SPOT.sh) (Sim_tf, EVNT to HITS) with [spot_numa.sh](spot/spot_numa.sh), both unchanged; set `ATHENA_RELEASE`. The job ends OK even when Sim_tf fails: its exit code is in `__exitcode` in the results |
+
+```bash
+MODE=dry-run SITE=perlmutter bash examples/smoke/run_hello.sh
+             SITE=perlmutter bash examples/smoke/run_hello.sh
+MODE=dry-run SITE=perlmutter ATHENA_RELEASE=25.0.40 bash examples/spot/run_fullsim.sh
+             SITE=perlmutter ATHENA_RELEASE=25.0.40 bash examples/spot/run_fullsim.sh
+ferret status <run id> --watch     # then Sim_tf's exit code: task_0/work/__exitcode in the results
+```
 
 ## ATLAS software (`atlas/`)
 

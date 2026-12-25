@@ -8,8 +8,10 @@
               which travels with the job as an input; resources come from the sbatch/qsub options
     options   sbatch / srun / qsub command lines and #SBATCH / #PBS directives
 
-Ferret adds nothing to the job: no telemetry, no container unless --container asks for one. Jobs
-that run in a container keep starting their own, with whatever image each of them uses.
+A script with its own batch directives, or one that calls sbatch/qsub, is submitted as it is: Ferret
+adds no container unless --container asks for one, and jobs that run in a container keep starting
+their own. A plain script goes through the site's batch script, which adds what the site and the
+--output settings ask for (environment presets, /cvmfs, the job record, line stamps).
 
     adopted = plan(script, args, site, ...)     # capture + translate; nothing written or submitted
     write(adopted, out_root)                    # bundles: globusiri_job.yaml, workflow_summary.json, ...

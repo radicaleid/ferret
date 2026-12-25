@@ -199,16 +199,26 @@ def test_template_copies(home, tmp_path, capsys):
     assert not (tmp_path / "out").exists()
 
 
-def test_old_discovered_overrides_move_once(home, tmp_path, monkeypatch):
+def test_old_discovered_overrides_are_copied_only_on_request(home, tmp_path, monkeypatch, capsys):
+    """~/.ferret (before 0.4.0) is never touched on its own; `init --migrate-old-state` copies its
+    overrides into $FERRET_HOME (the originals stay), and its dry run only lists them."""
     old = tmp_path / "dot_ferret"
     old.mkdir()
-    (old / "site_discovered.crux.yaml").write_text("queues: {debug: {max_nodes: 3}}\n")
+    original = old / "site_discovered.crux.yaml"
+    original.write_text("queues: {debug: {max_nodes: 3}}\n")
     monkeypatch.setattr(configs, "OLD_STATE_DIR", old)
-    done = configs.ensure_home(say=lambda _l: None)
-    assert (home / "user" / "discovered" / "crux.yaml").is_file() and not (old / "site_discovered.crux.yaml").exists()
-    assert any("moved" in line for line in done)
+    new = home / "user" / "discovered" / "crux.yaml"
+    said = []
+    configs.ensure_home(say=said.append)
+    assert not new.exists() and original.is_file()                       # nothing automatic ...
+    assert any("--migrate-old-state" in line for line in said)          # ... but every command says so
+    assert cli.main(["init", "--dry-run", "--migrate-old-state"]) == 0
+    assert "would copy" in capsys.readouterr().out and not new.exists()
+    assert cli.main(["init", "--migrate-old-state"]) == 0
+    assert new.is_file() and original.is_file()                           # copied, original left
     from ferret.site import load_site
     assert load_site("crux")["queues"]["debug"]["max_nodes"] == 3
+    assert configs.migrate_old_state() == []                              # never replaces
 
 
 def test_config_commands(home, capsys):

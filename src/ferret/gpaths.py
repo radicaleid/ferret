@@ -26,6 +26,7 @@ _FALLBACK_SUBDIRS = ("config", "logs", "runs", "templates", "jobs", "inputs")
 _PRIVATE_SUBDIRS = ("tokens", "tokens/iri", "tokens/https", "tokens/e2e")   # mode 0700
 
 OK, CREATED, MISSING, FAILED, UNCHECKED = "ok", "created", "missing", "FAILED", "unchecked"
+WOULD_CREATE = "would create"          # --dry-run: missing now, would be created by the real command
 BAD = (MISSING, FAILED)
 
 
@@ -94,8 +95,10 @@ def local_dirs(root: Path, extra: list[tuple[str, Path]] | None = None) -> list[
 
 
 def check_local(create: bool = True, sites_yaml: str | Path | None = None,
-                extra: list[tuple[str, Path]] | None = None) -> list[PathCheck]:
-    """WORK_DIR layout + Ferret's directories; sites_yaml = the config in use (default WORK_DIR's)."""
+                extra: list[tuple[str, Path]] | None = None, dry_run: bool = False) -> list[PathCheck]:
+    """WORK_DIR layout + Ferret's directories; sites_yaml = the config in use (default WORK_DIR's).
+    Side effects: creates missing folders (token folders with mode 0700) when `create` and not
+    `dry_run`; a dry run reports them as WOULD_CREATE instead."""
     root, source = work_dir()
     out = []
     for label, d, private in local_dirs(root, extra):
@@ -106,6 +109,8 @@ def check_local(create: bool = True, sites_yaml: str | Path | None = None,
             out.append(PathCheck("local", label, str(d), OK, detail))
         elif d.exists():
             out.append(PathCheck("local", label, str(d), FAILED, "exists but is not a directory"))
+        elif dry_run:
+            out.append(PathCheck("local", label, str(d), WOULD_CREATE, "mode 0700" if private else detail))
         elif not create:
             out.append(PathCheck("local", label, str(d), MISSING, "creation switched off"))
         else:
@@ -151,8 +156,9 @@ def _remote_error_types() -> tuple[type, ...]:
         return (RuntimeError, OSError)
 
 
-def check_remote(globusiri_site: str, create: bool = True, g=None) -> list[PathCheck]:
-    """remote.work_dir and remote.log_dir of a GlobusIRI site (needs a valid IRI token)."""
+def check_remote(globusiri_site: str, create: bool = True, g=None, dry_run: bool = False) -> list[PathCheck]:
+    """remote.work_dir and remote.log_dir of a GlobusIRI site (needs a valid IRI token).
+    Read-only checks (stat, ls) always; `mkdir -p` on the facility when `create` and not `dry_run`."""
     try:
         if g is None:
             from globusiri import GlobusIRI
@@ -174,6 +180,9 @@ def check_remote(globusiri_site: str, create: bool = True, g=None) -> list[PathC
             continue
         if exists:
             out.append(PathCheck("remote", label, path, OK, how))
+        elif dry_run:
+            out.append(PathCheck("remote", label, path, WOULD_CREATE if exists is False else UNCHECKED,
+                                 (how + "; would mkdir -p") if exists is False else how))
         elif not create:
             out.append(PathCheck("remote", label, path, MISSING if exists is False else UNCHECKED,
                                  how + "; creation switched off"))
@@ -190,10 +199,12 @@ def check_remote(globusiri_site: str, create: bool = True, g=None) -> list[PathC
 # ======================================================================== both
 
 def check(globusiri_site: str | None, create: bool = True, remote: bool = True, g=None,
-          sites_yaml: str | Path | None = None, extra: list[tuple[str, Path]] | None = None) -> list[PathCheck]:
-    rows = check_local(create, sites_yaml, extra)
+          sites_yaml: str | Path | None = None, extra: list[tuple[str, Path]] | None = None,
+          dry_run: bool = False) -> list[PathCheck]:
+    """Local, then (unless remote=False) remote paths; see check_local and check_remote."""
+    rows = check_local(create, sites_yaml, extra, dry_run=dry_run)
     if remote and globusiri_site:
-        rows += check_remote(globusiri_site, create, g)
+        rows += check_remote(globusiri_site, create, g, dry_run=dry_run)
     return rows
 
 

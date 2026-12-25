@@ -76,9 +76,12 @@ def check_job_format(command: str, where: Path, bundle: Path | None) -> None:
         "or add --allow-stale to submit it as it is.")
 
 
-def _job_file(target: str | Path, record: bool = False, allow_stale: bool = False) -> tuple[Path, str]:
-    """(job file, run name) for a bundle directory or a GlobusIRI job file; with `record`, a copy of
-    the job with the job record around its command (only jobs on shell_job_template.sh).
+def _job_file(target: str | Path, record: bool = False, allow_stale: bool = False,
+              out_dir: Path | None = None) -> tuple[Path, str]:
+    """(job file, run name) for a bundle directory or a GlobusIRI job file.
+
+    With `record`, a copy of the job with the job record around its command is written (only jobs on
+    shell_job_template.sh): into out_dir when given (a dry run's scratch folder), else next to the job.
     A job Ferret wrote with an older job format is refused unless `allow_stale`."""
     import yaml
     target = Path(target).expanduser().resolve()
@@ -107,7 +110,10 @@ def _job_file(target: str | Path, record: bool = False, allow_stale: bool = Fals
                            "for your own scripts use `ferret adopt submit --record`")
     if R.SCRIPT in cmd:
         return job, name                              # already recorded
-    out = job.parent if target.is_dir() else job.parent / f"{job.stem}.recorded"
+    if out_dir is not None:
+        out = Path(out_dir)
+    else:
+        out = job.parent if target.is_dir() else job.parent / f"{job.stem}.recorded"
     out.mkdir(parents=True, exist_ok=True)
     profile = _profile_for(spec.get("site"))
     (out / R.SCRIPT).write_text(R.collectors(load_site(profile) if profile else {"scheduler": "pbs"}, name))
@@ -137,21 +143,22 @@ def submit(bundle: str | Path, run_id: str | None = None, validate: bool = True,
     (ferret.stopping), unless `keep_retrying`. `max_attempts`: failed passes in a row before the
     backend gives up (1 = no retries); default $FERRET_MAX_ATTEMPTS, the site's max_attempts:,
     else the backend's own (GlobusIRI: 5).
-    Raises StaleJobError for a bundle written by an older Ferret, unless allow_stale."""
+    Raises StaleJobError for a bundle written by an older Ferret, unless allow_stale.
+    dry_run: check_submission() in a temporary folder (removed afterwards); nothing is submitted."""
+    if dry_run:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="ferret-dry-run-") as scratch:
+            return check_submission(bundle, Path(scratch), run_id=run_id, record=record,
+                                    allow_stale=allow_stale, sets=sets, max_attempts=max_attempts)
     job_path, name = _job_file(bundle, record, allow_stale)
     # the backend keys the remote run dir and its local run state on run_id, so each submission
     # gets its own id unless one is given
     backend = backends.get()
-    if dry_run and not backend.has(base.DRY_RUN):
-        raise base.NotSupported(f"the {backend.name} backend cannot check a submission without submitting")
     run_id = run_id or _new_run_id(backend, name)
     attempts = max_attempts_for(job_path, max_attempts)
     from .resources import translate_sets
     sets = translate_sets(sets)                  # --set resources.<Ferret name> -> GlobusIRI's key
-    out = backend.submit(str(job_path), run_id, validate=validate, sets=sets, dry_run=dry_run,
-                         max_attempts=attempts)
-    if dry_run:
-        return out
+    out = backend.submit(str(job_path), run_id, validate=validate, sets=sets, max_attempts=attempts)
     run_id = out.get("run_id", run_id)
     _write_submission_record(backend, run_id, bundle, str(job_path), sets)
     from . import stopping
@@ -164,6 +171,34 @@ def submit(bundle: str | Path, run_id: str | None = None, validate: bool = True,
             if first.get("stopped"):
                 out.update(status=first["status"], plugin_status=first.get("plugin_status"),
                            stopped=first["stopped"])
+    return out
+
+
+def check_submission(bundle: str | Path, scratch: Path, *, run_id: str | None = None, record: bool = False,
+                     allow_stale: bool = False, sets: list[str] | None = None,
+                     max_attempts: int | None = None) -> dict:
+    """What submit() would send, without submitting: a dry run.
+
+    Inputs: as submit(); `scratch` is a folder for files the check must render (the --record job
+    file); the caller removes it. Returns the backend's dry-run answer (rendered job script, job
+    spec, token and path checks) plus run_id, job_file, bundle, inputs, stageout and max_attempts.
+    Side effects: none outside `scratch`; nothing is contacted that would change state.
+    Raises NotSupported when the backend cannot check a submission, StaleJobError as submit()."""
+    import yaml
+    job_path, name = _job_file(bundle, record, allow_stale, out_dir=scratch if record else None)
+    backend = backends.get()
+    if not backend.has(base.DRY_RUN):
+        raise base.NotSupported(f"the {backend.name} backend cannot check a submission without submitting")
+    from .resources import translate_sets
+    sets = translate_sets(sets)
+    run_id = run_id or _new_run_id(backend, name)
+    out = backend.submit(str(job_path), run_id, sets=sets, dry_run=True)
+    spec = yaml.safe_load(job_path.read_text()) or {}
+    stageout = ((spec.get("staging") or {}).get("https_stageout") or {}).get("files") or []
+    out.update(run_id=run_id, job_file=str(job_path), bundle=str(Path(bundle).expanduser().resolve()),
+               inputs=sorted((spec.get("inputs") or {}).keys()), stageout=list(stageout),
+               command=(spec.get("template_vars") or {}).get("command"),
+               max_attempts=max_attempts_for(job_path, max_attempts), sets=list(sets or []))
     return out
 
 
