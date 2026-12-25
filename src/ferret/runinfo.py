@@ -20,6 +20,9 @@ It gathers what is spread over this machine, so a reader opens one file per run:
     results     files/results_manifest.txt                   when results.tgz came back
     job_record  jobrecord.tgz (record.build): measured       a job with any record.* output on
                 timeline, hardware, storage, container
+    payload     the script's own exit code per task          --payload-exit log / --payload-exit-file
+                (ferret.payload_exit): job_record.payload,
+                else ferret_payload_exit.<task> files in files/
     outputs     ferret_submission.json: what the job was     adopted jobs
                 rendered to write (the bundle's, at submit time)
 
@@ -120,6 +123,9 @@ def build(view: dict, run_dir: Path) -> dict:
         "globusiri": globusiri_view(state),
         "results": RS.summary(files) if files.is_dir() else None,
         "job_record": job_record,
+        # the script's own exit code per task (--payload-exit / --payload-exit-file; None when unset):
+        # from the job record, else from the ferret_payload_exit.<task> files in the results
+        "payload": (job_record or {}).get("payload") or payload_from_results(files),
         # saved at submit time; read from the bundle only for runs submitted before that was done
         "outputs": submission["outputs"] if "outputs" in submission else bundle_outputs(submission.get("bundle")),
         "paths": {"globusiri_run_dir": str(run_dir), "bundle": submission.get("bundle"),
@@ -140,6 +146,12 @@ def refresh(run_dir: str | Path) -> Path | None:
     return write({"run_id": run_dir.name, "status": state.get("status"),
                   "plugin_status": ((state.get("steps") or {}).get("monitor") or {}).get("status"),
                   "local_run_dir": str(run_dir)})
+
+
+def payload_from_results(files: Path) -> dict | None:
+    """The payload block from the unpacked results (runs without a job record); see ferret.payload_exit."""
+    from .payload_exit import from_results
+    return from_results(files) if files.is_dir() else None
 
 
 def bundle_outputs(bundle: str | None) -> dict | None:

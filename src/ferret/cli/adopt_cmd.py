@@ -288,4 +288,12 @@ def _job_options(sp) -> None:
                     "(default: defaults.yaml walltime_stop)")
     sp.add_argument("--stop-signal", metavar="NAME", help="the signal that stops them: TERM (default, as the "
                     "PanDA pilot), INT, USR1, ... (then SIGKILL after walltime_stop.grace)")
+    sp.add_argument("--payload-exit", choices=("propagate", "log"), help="the script's own exit code: "
+                    "propagate = it is the job's (default); log = it is recorded (job log, run.json, `ferret "
+                    "status`) and the job fails only on Ferret's own steps (setup, container, /cvmfs). Plain "
+                    "scripts only; default: the site profile's payload.exit")
+    sp.add_argument("--payload-exit-file", metavar="FILE", help="read the script's real exit code from FILE "
+                    "(relative to the task's folder), for scripts that write it there and exit 0 themselves, "
+                    "e.g. SPOT's __exitcode; when FILE is missing, the script's own non-zero code is recorded, "
+                    "else 'missing'")
     sp.add_argument("-v", "--verbose", action="store_true", help="print the script's own output")
