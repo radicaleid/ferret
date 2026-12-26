@@ -18,7 +18,7 @@
 #
 # Single-host mode only: each host here refreshes its own tokens. GlobusIRI's split mode (a runtime
 # host that only runs `globusiri <kind> download_from_panda` every hour, fed by one token host with
-# --upload-to-panda) has no profile yet; see the Ferret README, "Token upkeep with cron".
+# --upload-to-panda) has no profile yet; see Ferret's docs/reference.md, "Token upkeep with cron".
 
 default:
   scheduler: crontab

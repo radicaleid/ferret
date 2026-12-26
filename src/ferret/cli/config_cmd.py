@@ -4,12 +4,25 @@ from __future__ import annotations
 from .. import configs
 from ..exitcodes import CLI
 from ..site import globusiri_sites_path
+from . import dryrun
 from .common import note
 
 
 def cmd_init(args):
-    """Copy the package's configs/ and templates/ into $FERRET_HOME (kept when there)."""
-    for line in configs.ensure_home(say=lambda _line: None):
+    """Copy the package's configs/ and templates/ into $FERRET_HOME (kept when there); with
+    --migrate-old-state, also copy pre-0.4.0 discovered overrides from ~/.ferret."""
+    dry = dryrun.wanted(args)
+    lines = configs.ensure_home(say=lambda _line: None, dry_run=dry)
+    if args.migrate_old_state:
+        lines += configs.migrate_old_state(dry_run=dry) or [f"nothing to copy from {configs.OLD_STATE_DIR}"]
+    elif configs.old_state_files():
+        lines.append(f"{configs.OLD_STATE_DIR} holds discovered overrides from before 0.4.0; "
+                     "`ferret init --migrate-old-state` copies them here")
+    if dry:
+        report = dryrun.Report("init")
+        report.add("plan", lines)
+        return report.print()
+    for line in lines:
         print(line)
     print(f"your changes go in {configs.user_dir() / configs.USER_CONFIG} (only what differs)")
     return CLI.OK
@@ -78,19 +91,28 @@ def cmd_config_outputs(args):
 
 def cmd_config_update(args):
     """Bring the copies in $FERRET_HOME up to date with the installed Ferret."""
-    for line in configs.update() or ["everything is up to date"]:
+    lines = configs.update(dry_run=dryrun.wanted(args)) or ["everything is up to date"]
+    if dryrun.wanted(args):
+        report = dryrun.Report("config update")
+        report.add("plan", lines)
+        return report.print()
+    for line in lines:
         print(line)
     return CLI.OK
 
 
 def prepare_home(args) -> None:
-    """Before every command: the copies in $FERRET_HOME exist, and the package's changes are reported."""
+    """Before every command: the copies in $FERRET_HOME exist, and the package's changes are reported.
+    In a dry run nothing is copied (settings are then read from the package's own files)."""
     if getattr(args, "fn", None) is cmd_init:
         return
     quiet = getattr(args, "silent", False)          # --silent prints only its log path: notices wait
     say = (lambda _line: None) if quiet else configs.notice
     try:
-        configs.ensure_home(say=say)
+        if dryrun.wanted(args):                      # nothing copied; `ferret init --dry-run` lists it
+            configs.ensure_home(say=lambda _line: None, dry_run=True)
+        else:
+            configs.ensure_home(say=say)
         configs.check_copies(say=say)
     except OSError as exc:                           # a read-only install: work from the package's files
         note(f"[ferret] could not prepare the Ferret folder: {exc}")
@@ -98,6 +120,9 @@ def prepare_home(args) -> None:
 
 def add_parsers(sub) -> None:
     sp = sub.add_parser("init", help="copy the package's configs/ and templates/ into $FERRET_HOME (kept when there)")
+    sp.add_argument("--migrate-old-state", action="store_true", help="also copy discovered site overrides "
+                    "left in ~/.ferret by Ferret before 0.4.0 (never replaces a file; the originals stay)")
+    dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_init)
     cfg = sub.add_parser("config", help="where settings come from, the merged result, updates")
     cfg_sub = cfg.add_subparsers(dest="config_cmd", required=True, metavar="ACTION")
@@ -112,4 +137,5 @@ def add_parsers(sub) -> None:
     sp.set_defaults(fn=cmd_config_outputs)
     sp = cfg_sub.add_parser("update", help="bring the copies in $FERRET_HOME up to date: unedited files are "
                             "replaced, edited ones get <file>.new beside them")
+    dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_config_update)

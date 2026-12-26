@@ -97,6 +97,15 @@ def test_settings_are_checked_and_name_the_key():
     ok["cvmfs"]["cache"]["base"] = "lustre"
     ok["cvmfs"]["mount"] = "none"
     assert not C.resolve(ok)["mounting"]
+    # the per-user default root is shell text (expanded on the node): the check compares it with
+    # this user's name in it, so an alien cache at the default root is still caught
+    import getpass
+    at_default = copy.deepcopy(site)
+    at_default["cvmfs"]["cache"].update(mode="alien", base="lustre", lustre_root=C.DEFAULT_LUSTRE_ROOT,
+                                        alien={"caches": {"t": f"/tmp/ferret_cvmfsexec-{getpass.getuser()}"},
+                                               "use": "t"})
+    with pytest.raises(C.CvmfsSettingError, match="is the shared work-area root"):
+        C.resolve(at_default)
 
 
 def test_the_default_local_lines_for_each_mode():

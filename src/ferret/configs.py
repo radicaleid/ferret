@@ -47,7 +47,7 @@ MANIFEST = ".copied_from"                         # version + checksums of the c
 USER_DIR = "user"
 USER_CONFIG = "config.yaml"
 DISCOVERED_DIR = "discovered"
-OLD_STATE_DIR = Path.home() / ".ferret"           # where discovered overrides lived before 0.4.0
+OLD_STATE_DIR = Path.home() / ".ferret"           # where discovered overrides lived before 0.4.0 (read only)
 
 _notes_given: set[str] = set()                    # each notice once per process
 
@@ -219,10 +219,14 @@ def notice(text: str) -> None:
         print(f"ferret: {text}", file=sys.stderr)
 
 
-def ensure_home(say=notice) -> list[str]:
-    """Copy configs/ and templates/ into $FERRET_HOME where they are missing; a folder that is there
-    is kept as it is. Moves discovered overrides from ~/.ferret (before 0.4.0) once. Returns what
-    was done, one line each (also passed to `say`)."""
+def ensure_home(say=notice, dry_run: bool = False) -> list[str]:
+    """Copy configs/ and templates/ into $FERRET_HOME where they are missing.
+
+    A folder that is already there is kept as it is. Returns what was done (or, with dry_run, what
+    would be done), one line each; each line is also passed to `say`.
+    Side effects: creates $FERRET_HOME/{configs,templates,user/discovered} and the manifest, unless
+    dry_run. Files outside $FERRET_HOME are never touched (see migrate_old_state for ~/.ferret).
+    """
     root = home()
     done = []
     manifest = _read_manifest(root)
@@ -233,29 +237,58 @@ def ensure_home(say=notice) -> list[str]:
         if target.exists():
             done.append(f"{target} exists: kept")
             continue
+        if dry_run:
+            done.append(f"would copy the package's {top}/ to {target}")
+            continue
         shutil.copytree(package_dir() / top, target, ignore=shutil.ignore_patterns("__pycache__"))
         recorded.update({rel: _sha(f) for rel, f in package.items() if rel.startswith(top + "/")})
         hint = f"put your changes in {user_dir() / USER_CONFIG}" if top == "configs" else "edit them there"
         done.append(f"copied the package's {top}/ to {target} ({hint})")
-    if any(line.startswith("copied") for line in done):
-        _write_manifest(root, recorded)
-    discovered_dir().mkdir(parents=True, exist_ok=True)
-    done += _move_old_discovered()
+    if dry_run:
+        if not discovered_dir().is_dir():
+            done.append(f"would create {discovered_dir()}")
+    else:
+        if any(line.startswith("copied") for line in done):
+            _write_manifest(root, recorded)
+        discovered_dir().mkdir(parents=True, exist_ok=True)
     for line in done:
         if not line.endswith(": kept"):          # nothing new to say about folders that were there
             say(line)
+    if old_state_files():                         # said by every command until copied (or the folder goes)
+        say(f"{OLD_STATE_DIR} holds discovered site overrides from before 0.4.0, no longer read: "
+            "`ferret init --migrate-old-state` copies them into $FERRET_HOME")
     return done
 
 
-def _move_old_discovered() -> list[str]:
-    """~/.ferret/site_discovered.<site>.yaml -> user/discovered/<site>.yaml (once; never replaces)."""
-    moved = []
-    for old in sorted(OLD_STATE_DIR.glob("site_discovered.*.yaml")) if OLD_STATE_DIR.is_dir() else []:
-        new = discovered_dir() / f"{old.name[len('site_discovered.'):-len('.yaml')]}.yaml"
+def old_state_files() -> list[tuple[Path, Path]]:
+    """Discovered overrides left by Ferret before 0.4.0: [(~/.ferret/site_discovered.<site>.yaml,
+    $FERRET_HOME/user/discovered/<site>.yaml)], only those whose new file does not exist yet."""
+    if not OLD_STATE_DIR.is_dir():
+        return []
+    pairs = []
+    for old in sorted(OLD_STATE_DIR.glob("site_discovered.*.yaml")):
+        site = old.name[len("site_discovered."):-len(".yaml")]
+        new = discovered_dir() / f"{site}.yaml"
         if not new.exists():
-            shutil.move(str(old), new)
-            moved.append(f"moved {old} to {new}")
-    return moved
+            pairs.append((old, new))
+    return pairs
+
+
+def migrate_old_state(dry_run: bool = False) -> list[str]:
+    """Copy pre-0.4.0 discovered overrides from ~/.ferret into $FERRET_HOME (`ferret init --migrate-old-state`).
+
+    Never automatic, never replaces a file, and only copies: the originals in ~/.ferret stay, so
+    nothing outside $FERRET_HOME changes. Returns one line per file (what would be copied, with dry_run).
+    """
+    lines = []
+    for old, new in old_state_files():
+        if dry_run:
+            lines.append(f"would copy {old} to {new}")
+            continue
+        new.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old, new)
+        lines.append(f"copied {old} to {new} (the original is left; delete it when you no longer need it)")
+    return lines
 
 
 def copy_status() -> list[dict]:
@@ -332,27 +365,37 @@ def check_copies(say=notice) -> list[str]:
     return lines
 
 
-def update() -> list[str]:
-    """Bring the copies up to date with the installed package: missing files are added, files you
-    have not edited are replaced, edited ones get <file>.new beside them. Returns one line each."""
+def update(dry_run: bool = False) -> list[str]:
+    """Bring the copies up to date with the installed package.
+
+    Missing files are added, files you have not edited are replaced, edited ones get <file>.new
+    beside them. Returns one line per file (what would happen, with dry_run).
+    Side effects: writes in $FERRET_HOME (files and the manifest), unless dry_run.
+    """
     root = home()
     recorded = dict(_read_manifest(root).get("files") or {})
     package = _package_files()
+    would = "would " if dry_run else ""
     out = []
     for c in copy_status():
         rel, status = c["path"], c["status"]
         mine = root / rel
         if status in ("new", "package"):
-            mine.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(package[rel], mine)
-            recorded[rel] = _sha(package[rel])
-            out.append(f"{'added' if status == 'new' else 'updated'} {mine}")
+            if not dry_run:
+                mine.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(package[rel], mine)
+                recorded[rel] = _sha(package[rel])
+            verb = "add" if status == "new" else "update"
+            out.append(f"{would}{verb if dry_run else verb + 'd'} {mine}")
         elif status == "both":
-            shutil.copy2(package[rel], mine.with_name(mine.name + ".new"))
-            recorded[rel] = _sha(package[rel])           # told once: no warning until the package changes again
-            out.append(f"kept your {mine}; the installed version is {mine.name}.new beside it")
+            if not dry_run:
+                shutil.copy2(package[rel], mine.with_name(mine.name + ".new"))
+                recorded[rel] = _sha(package[rel])       # told once: no warning until the package changes again
+            out.append(f"{'would keep' if dry_run else 'kept'} your {mine}; the installed version "
+                       f"{'would go' if dry_run else 'is'} {mine.name}.new beside it")
         elif status == "gone":
             recorded.pop(rel, None)
             out.append(f"{mine}: no longer shipped with ferret (left as it is)")
-    _write_manifest(root, recorded)
+    if not dry_run:
+        _write_manifest(root, recorded)
     return out

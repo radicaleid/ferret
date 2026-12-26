@@ -6,6 +6,7 @@
 # Full mode also turns on the Frontier client's debug log: task_0/work/frontier.log in results.tgz
 # shows each conditions/geometry request, the server and proxy it went to, and any failure and retry.
 . "$(dirname "$0")/../env.sh"
+: "${ATHENA_TEST:?set ATHENA_TEST to the ART test script (see examples/env.sh for where nightlies keep it)}"
 ferret_adopt crux \
     --record --no-retry --output level=full \
     --set resources.queue=debug \
