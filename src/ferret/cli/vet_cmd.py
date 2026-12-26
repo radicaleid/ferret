@@ -11,7 +11,6 @@ import os
 from ..exitcodes import CLI
 from ..site import apply_globusiri_sites, globusiri_sites_path, load_site
 from . import auth_cmd  # its token checks (one place to stand in for them in tests)
-from . import dryrun
 from .common import site_name
 
 GLOBUSIRI_INSTALL = "uv add 'globusiri[panda]'"
@@ -70,12 +69,10 @@ def _check_config(args, sites_yaml, problems) -> dict:
 
 def _check_paths(args, site, sites_yaml, problems) -> None:
     from .. import gpaths
-    dry = dryrun.wanted(args)
-    create = gpaths.create_enabled(args.no_create) and not dry
-    mode = "dry run: missing ones are only listed" if dry else ("missing ones are created" if create else "check only")
-    print(f"paths ({mode}{'; local only' if args.offline else ''}):")
-    rows = gpaths.check(site["globusiri_site"], create=create, remote=not args.offline, sites_yaml=sites_yaml,
-                        dry_run=dry)
+    create = gpaths.create_enabled(args.no_create)
+    print(f"paths ({'missing ones are created' if create else 'check only'}"
+          f"{'; local only' if args.offline else ''}):")
+    rows = gpaths.check(site["globusiri_site"], create=create, remote=not args.offline, sites_yaml=sites_yaml)
     for r in rows:
         print("  " + r.line())
     problems += gpaths.problems(rows)
@@ -121,5 +118,4 @@ def add_parsers(sub) -> None:
     sp.add_argument("--offline", action="store_true", help="do not ask the facility (tokens, remote paths)")
     sp.add_argument("--no-create", action="store_true", help="report missing GlobusIRI paths, create nothing "
                     "(also FERRET_CREATE_PATHS=0)")
-    dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_vet)

@@ -18,7 +18,7 @@ Logs (written by the runner): <WORK_DIR>/logs/cron/<task>.<YYYY-MM>.log, <WORK_D
 
 Single-host mode only (GlobusIRI docs/cli.md, "Cron"). Split mode, where a runtime host pulls the
 access tokens from PanDA (`globusiri <kind> download_from_panda`, hourly) and one token host uploads
-them, is not set up here yet: see docs/reference.md.
+them, is not set up here yet: see the README.
 """
 from __future__ import annotations
 

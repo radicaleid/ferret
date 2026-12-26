@@ -6,7 +6,7 @@ Ferret meets times in several spellings (GlobusIRI and the IRI API: ISO 8601; PB
 raising, so a record with one odd field still reads. All times are UTC: the job collects scheduler
 views with TZ=UTC0, and a time without a zone is taken as UTC.
 
-Part of Ferret's library API (see "Library use" in docs/reference.md); __all__ is the contract.
+Part of Ferret's library API (see "Library use" in the README); __all__ is the contract.
 """
 from __future__ import annotations
 

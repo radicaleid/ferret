@@ -95,7 +95,7 @@ def routed_limits(out: dict) -> None:
     queue's max_nodes and max_walltime_min become the stricter of its own and its destinations'
     (min_* the larger); its job-count limits stay its own (jobs wait in it beyond the destination's).
     The routing queue's own values stay in route_own."""
-    for q in out.values():
+    for name, q in out.items():
         if str(q.get("type") or "").lower() != "route" or not q.get("route_destinations"):
             continue
         dests = [out[d] for d in str(q["route_destinations"]).replace(" ", "").split(",") if d in out]

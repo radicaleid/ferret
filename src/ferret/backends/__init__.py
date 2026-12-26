@@ -9,8 +9,6 @@ Which one: `name` (the --backend option) > $FERRET_BACKEND > the site profile's 
 Built in: globusiri (GlobusIRI: IRI API + Globus HTTPS/Transfer) and globuscompute (a placeholder,
 not implemented yet). Other packages can add backends through the entry-point group
 "ferret.backends" (name = "module:Class", the class a subclass of ferret.backends.base.Backend).
-A plug-in named like a built-in backend (globusiri, globuscompute) is ignored: the built-in wins, so
-an installed package cannot replace the backend that holds the person's tokens.
 """
 from __future__ import annotations
 

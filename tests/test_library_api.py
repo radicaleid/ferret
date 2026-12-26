@@ -1,7 +1,7 @@
-"""Ferret's library API (docs/reference.md, "Library use"): the names other tools may import, and what they do.
+"""Ferret's library API (README "Library use"): the names other tools may import, and what they do.
 
 The two lists below are the contract. A test fails when a name is added, renamed or removed, so a
-change to the API is always deliberate: update the list, docs/reference.md and the version together.
+change to the API is always deliberate: update the list, the README and the version together.
 """
 import warnings
 from pathlib import Path
@@ -76,10 +76,10 @@ def test_the_api_is_exactly_the_documented_list(module, names):
 
 
 def test_the_readme_documents_every_name():
-    readme = (Path(__file__).resolve().parents[1] / "docs" / "reference.md").read_text()
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     section = readme.split("## Library use", 1)[1].split("\n## ", 1)[0]
     missing = [n for n in TIMEUTIL_API | PARSERS_API if f"`{n}" not in section]
-    assert not missing, f"not in docs/reference.md 'Library use': {missing}"
+    assert not missing, f"not in README 'Library use': {missing}"
 
 
 @pytest.mark.parametrize("text, seconds", [

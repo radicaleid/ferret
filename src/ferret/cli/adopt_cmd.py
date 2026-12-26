@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 from ..exitcodes import CLI
-from . import dryrun
 from .common import SetupAction, keep_retrying_args, note, site_for
 
 
@@ -35,7 +34,6 @@ def plan(args):
             f"{' '.join(wrong)} come{'s' if len(wrong) == 1 else ''} after the script, so "
             f"{'it goes' if len(wrong) == 1 else 'they go'} to the script, not to Ferret. Put Ferret's options "
             f"before SCRIPT; if the script itself takes these, write `SCRIPT -- ARGS`")
-    _say_if_script_runs_here(args)
     jobs, output = plan_from_args(args, site_for(args, quiet=True))
     if output.strip() and args.verbose:
         note("[ferret] the script's own output:\n" + output.rstrip())
@@ -44,46 +42,16 @@ def plan(args):
     return adopt, jobs
 
 
-def _say_if_script_runs_here(args) -> None:
-    """Say so before Ferret runs the person's script on this machine (capture mode), and refuse that
-    in a dry run: a dry run never runs the person's code."""
-    from ..adopt import batch as site_batch
-    from ..adopt.capture import CaptureError
-    script = Path(args.script).expanduser()
-    if not script.is_file():
-        return                                     # adopt.plan reports a missing script
-    mode = site_batch.classify(script.resolve()) if args.mode == "auto" else args.mode
-    if mode != "capture":
-        return
-    if dryrun.wanted(args):
-        raise CaptureError(
-            f"{script.name} calls sbatch/qsub, so Ferret would run it on this machine to capture its jobs. "
-            "A dry run never runs your script: nothing was run or checked. To see its jobs, run "
-            f"`ferret adopt show {script}` (that runs it here, with sbatch/qsub stand-ins), or submit it as "
-            "the job itself with --mode payload")
-    note(f"[ferret] running {script.name} on this machine with sbatch/qsub stand-ins to capture its jobs "
-         "(its other commands run here too)")
-
-
-def bundle_paths(args, jobs) -> list[Path]:
-    """Where each job's bundle goes: <bundles>/<site>/<run name> (-o DIR replaces <bundles>)."""
+def write_bundles(args, adopt, jobs) -> list[Path]:
+    """Write each job's bundle to <bundles>/<site>/<run name> (-o DIR replaces <bundles>)."""
     from ..env import bundle_dir, bundles_root
     root = Path(args.out) if args.out else bundles_root()
     profile = site_for(args, quiet=True).get("profile")
-    return [bundle_dir(profile, j.run_name, root) for j in jobs]
-
-
-def write_bundles(args, adopt, jobs, root: Path | None = None) -> list[Path]:
-    """Write each job's bundle (see bundle_paths); `root` writes them under another folder instead
-    (a dry run's scratch folder). Returns the bundle folders written."""
     invocation = {"argv": list(sys.argv), "cwd": os.getcwd()}     # how to render these bundles again
     out = []
-    for j, target in zip(jobs, bundle_paths(args, jobs), strict=True):
-        if root is not None:
-            target = Path(root) / target.parent.name / target.name
-        out.append(adopt.write(j, target, invocation))
-        if root is None:
-            print(f"bundle  : {out[-1]}")
+    for j in jobs:
+        out.append(adopt.write(j, bundle_dir(profile, j.run_name, root), invocation))
+        print(f"bundle  : {out[-1]}")
     return out
 
 
@@ -94,7 +62,7 @@ def report_submit(res: dict) -> bool:
         for fix in res.get("fix") or []:                   # e.g. the login a rejected token needs
             note(f"[ferret] to fix: {fix}   (then submit again)")
         return True
-    if res.get("run_id"):
+    if res.get("run_id") and not res.get("dry_run"):
         note(f"[ferret] follow with: ferret status {res['run_id']} --watch")
     return False
 
@@ -103,10 +71,6 @@ def cmd_adopt_batch(args):
     """Print (or write) the site's ready-made batch script used for plain scripts."""
     from ..adopt import batch
     text = batch.render(site_for(args, quiet=True), args.preset or None)
-    if args.out and dryrun.wanted(args):
-        report = dryrun.Report("adopt batch")
-        report.add("would write", f"{args.out} ({len(text.splitlines())} lines, mode 755)")
-        return report.print()
     if args.out:
         Path(args.out).write_text(text)
         Path(args.out).chmod(0o755)
@@ -123,61 +87,25 @@ def cmd_adopt_show(args):
 
 def cmd_adopt_render(args):
     adopt, jobs = plan(args)
-    if dryrun.wanted(args):
-        report = dryrun.Report("adopt render")
-        for target in bundle_paths(args, jobs):
-            report.add("would write", f"{target}/ (globusiri_job.yaml, workflow_summary.json, scripts)")
-        return report.print()
     for b in write_bundles(args, adopt, jobs):
         print(f"submit  : ferret submit {b}")
     return CLI.OK
 
 
 def cmd_adopt_submit(args):
-    if dryrun.wanted(args):
-        return _adopt_submit_dry_run(args)
     from ..submit import submit
     adopt, jobs = plan(args)
-    if any(j.request.warnings for j in jobs) and not args.yes:
+    if any(j.request.warnings for j in jobs) and not (args.yes or args.dry_run):
         note("[ferret] warnings above; read them, then add --yes to submit anyway")
         return CLI.WARNINGS
     rc = CLI.OK
     for b in write_bundles(args, adopt, jobs):
         res = submit(b, run_id=args.run_id if len(jobs) == 1 else None, validate=not args.no_validate,
-                     keep_retrying=args.keep_retrying, max_attempts=args.max_attempts)
+                     dry_run=args.dry_run, keep_retrying=args.keep_retrying, max_attempts=args.max_attempts)
         print(json.dumps(res, indent=2, default=str))
-        if report_submit(res):
+        if report_submit({**res, "dry_run": args.dry_run}):
             rc = CLI.SUBMIT_FAILED
     return rc
-
-
-def _adopt_submit_dry_run(args) -> int:
-    """adopt submit --dry-run: plan the jobs (never running the script here), render each bundle in a
-    scratch folder, let the backend check it offline, and print what would be submitted.
-    Exit 0; FAILED when it could not check (a script that would have to run here); WARNINGS when
-    the real submit would stop at warnings (no --yes)."""
-    from ..adopt.capture import CaptureError
-    from ..submit import check_submission
-    report = dryrun.Report("adopt submit")
-    try:
-        adopt, jobs = plan(args)
-    except CaptureError as exc:                  # nothing could be checked: not a pass, not "warnings"
-        report.fail(str(exc), CLI.FAILED)
-        return report.print()
-    warnings = [w for j in jobs for w in j.request.warnings]
-    with dryrun.scratch_dir(args) as scratch:
-        rendered = write_bundles(args, adopt, jobs, root=scratch)
-        for target, bundle in zip(bundle_paths(args, jobs), rendered, strict=True):
-            res = check_submission(bundle, scratch, run_id=args.run_id if len(jobs) == 1 else None,
-                                   max_attempts=args.max_attempts)
-            report.add("would write", f"{target}/")
-            dryrun.add_submission(report, res, bundle)
-    for w in warnings:
-        report.warn(w)
-    if warnings and not args.yes:
-        report.warn("the real submit would stop at these warnings; add --yes to submit anyway")
-        return report.print(CLI.WARNINGS)
-    return report.print()
 
 
 def cmd_adopt_check(args):
@@ -199,7 +127,6 @@ def add_parsers(sub) -> None:
                            "(-o FILE to keep an editable copy)")
     sp.add_argument("-o", "--out", help="write it here instead of printing")
     sp.add_argument("--preset", action="append", default=[], metavar="NAME", help="environment preset(s)")
-    dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_adopt_batch)
     for action, fn, text in (("show", cmd_adopt_show, "run the script with sbatch/qsub stand-ins; list its jobs"),
                              ("render", cmd_adopt_render, "write one GlobusIRI bundle per job"),
@@ -213,10 +140,8 @@ def add_parsers(sub) -> None:
             sp.add_argument("-o", "--out", help="bundles root (default $FERRET_BUNDLE_DIR); one dir per job")
             sp.add_argument("--record", action="store_true", help="the whole job record (scheduler, "
                             "environment, nodes, software, container, storage, timeline) = --output level=full")
-        if action == "render":
-            dryrun.add_args(sp)
         if action in ("submit", "check"):         # check takes exactly what submit takes
-            dryrun.add_args(sp, keep_temp=True)
+            sp.add_argument("--dry-run", action="store_true", help="GlobusIRI job_submit --dry-run")
             sp.add_argument("--run-id", help="with one job: default <run name>-<UTC stamp>")
             sp.add_argument("--no-validate", action="store_true", help="skip GlobusIRI's pre-submit validation")
             sp.add_argument("-y", "--yes", action="store_true", help="submit even when there are warnings")

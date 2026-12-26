@@ -63,21 +63,6 @@ class CvmfsSettingError(ValueError):
 
 # ---- loading: old names, layer by layer ------------------------------------------------------------
 
-
-# cvmfs.cache.lustre_root when nothing sets it (no profile value, no GlobusIRI work dir): per user, so
-# two people's jobs on a shared node never share or remove each other's work areas. Shell syntax: it
-# is expanded on the node, where the job scripts assign it ("CVMFS_ROOT=...", as adopt/batch.py's TMPDIR).
-USER_SHELL_TEXT = "${USER:-$(id -un)}"
-DEFAULT_LUSTRE_ROOT = f"/tmp/ferret_cvmfsexec-{USER_SHELL_TEXT}"
-
-
-def as_local_path(root: str) -> str:
-    """A work-area root as a path, for comparing paths in Python: the per-user default's shell text
-    gets this user's name (the job expands it itself, on the node; facility and submit-machine user
-    names are assumed to match, as for the other per-user paths)."""
-    import getpass
-    return root.replace(USER_SHELL_TEXT, getpass.getuser())
-
 def _set_dotted(d: dict, dotted: str, value) -> None:
     keys = dotted.split(".")
     for k in keys[:-1]:
@@ -171,7 +156,7 @@ def resolve(site: dict) -> dict:
         "task_mount_retries": retries, "mount_timeout_s": mount_timeout, "client": client,
         "cache": {"mode": mode, "base": base, "quota_mb": quota,
                   "job_tmp_paths": list(cache.get("job_tmp_paths") or ["${TMPDIR:-}"]),
-                  "lustre_root": _get(site, "cache.lustre_root") or DEFAULT_LUSTRE_ROOT,
+                  "lustre_root": _get(site, "cache.lustre_root") or "/tmp/ferret_cvmfsexec",
                   "max_node_fraction": cache.get("max_node_fraction")},
         "alien": _alien(alien, mode),
     }
@@ -236,7 +221,7 @@ def _check_alien_apart(cfg: dict) -> None:
     alien, root = cfg["alien"], shared_root(cfg["cache"])
     if cfg["cache"]["mode"] != "alien" or not root or not cfg["mounting"]:
         return
-    root = os.path.normpath(as_local_path(root))
+    root = os.path.normpath(root)
     for name, path in alien["caches"].items():
         if name not in (alien["use"], alien["lower"]):
             continue

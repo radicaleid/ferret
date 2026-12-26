@@ -107,9 +107,7 @@ def test_the_status_path_follows_globusiri_api_version(tmp_path, monkeypatch, ca
     from ferret.site import apply_globusiri_sites
     crux = load_site("crux")
     crux["status"].pop("api_path", None)
-    for name in [m for m in sys.modules if m == "globusiri" or m.startswith("globusiri.")] + ["globusiri"]:
-        monkeypatch.setitem(sys.modules, name, None)               # GlobusIRI before v2 (or absent): v1
-                                                                   # (submodules too, when installed)
+    monkeypatch.setitem(sys.modules, "globusiri", None)          # GlobusIRI before v2 (or absent): v1
     site = apply_globusiri_sites(crux, _globusiri_sites(tmp_path))
     assert _status_urls(site).startswith("https://api.alcf.anl.gov/api/v1/status/")
     assert site["_globusiri"]["iri"]["api_version_from"].startswith("no iri.api_version")
@@ -208,8 +206,7 @@ def test_tokens_before_submit_and_status(tmp_path, monkeypatch, capsys):
             return [R(kind)]
     exp.update(iri=_time.time() - 60, https=_time.time() - 60)
     monkeypatch.setattr(GI, "client", lambda: Broken())
-    from ferret.backends import globus_common as GC          # ensure_tokens lives there (shared with Compute)
-    monkeypatch.setattr(GC, "_cli_refresh", lambda k, s: f"globusiri {k} refresh {s}: rc=3 refresh token expired")
+    monkeypatch.setattr(GI, "_cli_refresh", lambda k, s: f"globusiri {k} refresh {s}: rc=3 refresh token expired")
     with pytest.raises(S.BackendError, match="still expired after refresh.*rc=3.*globusiri iri login ALCF_CRUX"):
         S.submit(b, run_id="x-2")
     # ---- unexpired but rejected token is caught

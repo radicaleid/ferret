@@ -36,7 +36,7 @@ def test_adopt_examples_render(script, tmp_path):
     src = Path(__file__).resolve().parents[1] / "src"
     env = {**os.environ, "MODE": "render", "FERRET": f"{sys.executable} -m ferret.cli",
            "PYTHONPATH": f"{src}{os.pathsep}{os.environ.get('PYTHONPATH', '')}",
-           "ATHENA_TEST": str(stub), "FASTCHAIN_TEST": str(stub), "ATHENA_RELEASE": "25.0.0"}
+           "ATHENA_TEST": str(stub), "FASTCHAIN_TEST": str(stub)}
     res = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     bundles = list(Path(os.environ["FERRET_BUNDLE_DIR"]).glob("*/*/globusiri_job.yaml"))

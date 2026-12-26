@@ -9,7 +9,6 @@
 # Usage:
 #   globusiri_cron.sh refresh <iri|https|e2e>   # refresh tokens (+ optional PanDA upload)
 #   globusiri_cron.sh validate                  # live check, appends JSON to validate.jsonl
-#   globusiri_cron.sh --dry-run <task> ...      # print the log, lock and globusiri command; run and write nothing
 #   globusiri_cron.sh --help
 #
 # Env file lookup (first match wins):
@@ -29,7 +28,6 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 readonly EXIT_USAGE=2
-DRY_RUN=0                 # --dry-run: say what would run; no log redirect, lock, folders or globusiri call
 
 # --------------------------------------------------------------------------- #
 # Small helpers
@@ -49,8 +47,8 @@ die() {
 usage() {
     cat <<'EOF'
 Usage:
-  globusiri_cron.sh [--dry-run] refresh <iri|https|e2e>
-  globusiri_cron.sh [--dry-run] validate
+  globusiri_cron.sh refresh <iri|https|e2e>
+  globusiri_cron.sh validate
 
 Config is read from $GLOBUSIRI_CRON_ENV, or cron.env next to this script.
 EOF
@@ -88,15 +86,6 @@ load_config() {
 
     export GLOBUSIRI_WORK_DIR
     export PATH="${GLOBUSIRI_VENV}/bin:${PATH:-/usr/bin:/bin}"
-
-    if ((DRY_RUN)); then
-        # A dry run sources no setup script (it could do anything) and creates no folders.
-        [[ -n "$SETUP_SCRIPT" ]] && log "dry run: would source SETUP_SCRIPT ${SETUP_SCRIPT}"
-        command -v globusiri >/dev/null 2>&1 \
-            || log "dry run: globusiri is not on PATH yet (${GLOBUSIRI_VENV}/bin; SETUP_SCRIPT may add it)"
-        log "dry run: would create (if missing) ${CRON_LOG_DIR} ${LOCK_DIR} $(dirname "$VALIDATE_LOG")"
-        return 0
-    fi
 
     # Site-specific setup (module load, PanDA client env, ...), if any.
     if [[ -n "$SETUP_SCRIPT" ]]; then
@@ -159,10 +148,6 @@ run_globusiri() {
     [[ "$GLOBUSIRI_DEBUG" == "true" ]] && cmd+=(--debug)
     cmd+=("$@")
 
-    if ((DRY_RUN)); then
-        log "dry run: would run: ${cmd[*]}"
-        return 0
-    fi
     log "run: ${cmd[*]}"
     "${cmd[@]}"
     local rc=$?
@@ -201,11 +186,6 @@ task_validate() {
     # Expand the optional array safely under `set -u` (works on bash < 4.4 too).
     args+=(${VALIDATE_EXTRA_ARGS[@]+"${VALIDATE_EXTRA_ARGS[@]}"})
 
-    if ((DRY_RUN)); then
-        log "dry run: its JSON would be appended to ${VALIDATE_LOG}"
-        run_globusiri "${args[@]}"
-        return 0
-    fi
     run_globusiri "${args[@]}" >>"$VALIDATE_LOG"
     local rc=$?
     ((rc == 0)) || send_alert "[$(hostname -s)] globusiri validate failed (rc=${rc}); see ${VALIDATE_LOG}"
@@ -217,10 +197,6 @@ task_validate() {
 # --------------------------------------------------------------------------- #
 
 main() {
-    if [[ "${1:-}" == "--dry-run" ]]; then
-        DRY_RUN=1
-        shift
-    fi
     [[ $# -ge 1 ]] || { usage >&2; exit "$EXIT_USAGE"; }
 
     local task="$1"
@@ -239,14 +215,6 @@ main() {
     load_config
 
     local task_id="${task}${1:+_$1}"   # e.g. refresh_iri, validate
-    if ((DRY_RUN)); then
-        log "dry run: output would go to ${CRON_LOG_DIR}/${task_id}.$(date +%Y-%m).log, lock ${LOCK_DIR}/${task_id}.lock"
-        case "$task" in
-            refresh) task_refresh "$@" ;;
-            validate) task_validate "$@" ;;
-        esac
-        exit 0
-    fi
     redirect_output "$task_id"
     acquire_lock "$task_id"
 
