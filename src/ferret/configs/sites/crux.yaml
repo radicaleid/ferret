@@ -77,9 +77,8 @@ storage:
 network:
   proxy: http://proxy.alcf.anl.gov:3128   # compute nodes reach the internet only via proxy
   # Where http(s)_proxy/ftp_proxy are exported:
-  #   host    - on the host before apptainer/cvmfsexec, and in the payload (default). The working
-  #             testjob gets them from ~/.bash_profile through #!/bin/bash -l; the GlobusIRI check
-  #             job 380180 showed the mount fails (code 16) in that login env once they are removed
+  #   host    - on the host before apptainer/cvmfsexec, and in the payload (default). A test job
+  #             (380180) showed the CVMFS mount fails (code 16) on the host without them
   #   payload - only inside the container, after CVMFS is mounted
   #   none    - never (Frontier still uses the proxyurl in frontier_server)
   proxy_env: host
@@ -200,12 +199,11 @@ software:
   #   apptainer exec -B /home -B /tmp -B /lus/eagle <el9.sif> mount_cvmfs.sh JOBTMP cvmfsexec_4.51_el9 <script>
   #   <script> runs inside el9 with /cvmfs mounted: ALRB, asetup, transform
   # apptainer on the host: recipes are tried in order until `apptainer` is on PATH, then a
-  # login shell (bash -l) as the last resort. Job 380180: the testjob's own lines (use
-  # /soft/spack/base/0.6.2/...; load apptainer) find no apptainer module; in the testjob,
-  # apptainer 1.4.0 comes from ~/.bash_profile (ml use /soft/modulefiles; ml spack-pe-base; ml apptainer).
+  # login shell (bash -l) as the last resort. Job 380180: the second recipe alone found no
+  # apptainer module; the first (ALCF's documented module lines) gives apptainer 1.4.0.
   host_module_sets:
-    - ["use /soft/modulefiles", "load spack-pe-base", "load apptainer"]          # = ~/.bash_profile
-    - ["use /soft/spack/base/0.6.2/install/modulefiles/Core", "load apptainer"]   # testjob's lines
+    - ["use /soft/modulefiles", "load spack-pe-base", "load apptainer"]          # ALCF's module lines
+    - ["use /soft/spack/base/0.6.2/install/modulefiles/Core", "load apptainer"]   # test_submitter's lines
   image: null                      # your ATLAS el9 image (.sif) on Eagle: a required setting (below)
   container_binds: [/home, /tmp, /lus/eagle]
   # The tasks' TMPDIR when the job's is not usable inside the container (PALS points TMPDIR at
