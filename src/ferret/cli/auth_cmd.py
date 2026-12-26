@@ -6,6 +6,7 @@ import time
 
 from ..exitcodes import CLI
 from ..site import load_site
+from . import dryrun
 from .common import note, site_name
 
 TOKEN_KINDS = ("iri", "https")          # what every job needs; e2e only when it stages with Transfer
@@ -51,6 +52,8 @@ def cmd_auth_refresh(args):
     from ..submit import BackendError, _globusiri, ensure_tokens
     target = globusiri_site_of(args)
     kinds = args.kinds.split(",")
+    if dryrun.wanted(args):
+        return _refresh_dry_run(args, target, kinds)
     try:
         for t in ensure_tokens(_globusiri(), target, kinds, min_lifetime=args.min_lifetime):
             left = (t.get("expires_at") or 0) - time.time()
@@ -70,6 +73,18 @@ def cmd_auth_refresh(args):
     for kind, check, _, text in bad:
         note(f"[ferret] {kind} token rejected by {target} ({check}): {text}")
     return CLI.BACKEND if bad else CLI.OK
+
+
+def _refresh_dry_run(args, target: str, kinds: list[str]) -> int:
+    """auth refresh --dry-run: each token's expiry as stored, and the rule for which would be renewed."""
+    from ..backends.globusiri import client, token_summary
+    from ..env import get as setting
+    report = dryrun.Report("auth refresh")
+    for token in token_summary(client(), target, kinds):
+        report.add(f"token {token['kind']}", token["text"])
+    life = args.min_lifetime or setting("TOKEN_MIN_LIFETIME", "2h")
+    report.add("would renew", f"each token with less than {life} left, from its refresh token (never prompts)")
+    return report.print()
 
 
 def cmd_auth_status(args):
@@ -103,6 +118,8 @@ def cmd_auth_cron(args):
     """Scheduled token upkeep with the GlobusIRI cron runner (see ferret/token_cron.py)."""
     from .. import token_cron
     try:
+        if dryrun.wanted(args):
+            return _cron_dry_run(args)
         if args.cron_cmd == "remove":
             token_cron.remove(log=print)
             return CLI.OK
@@ -126,6 +143,39 @@ def cmd_auth_cron(args):
     return CLI.OK
 
 
+def _cron_dry_run(args) -> int:
+    """auth cron install|remove|run --dry-run: the files and crontab change, or the command, without doing it."""
+    from .. import token_cron
+    report = dryrun.Report(f"auth cron {args.cron_cmd}")
+    try:
+        current = token_cron.read_crontab() if args.cron_cmd in ("remove", "install") else ""
+    except token_cron.CronError as exc:              # e.g. no crontab command on this host
+        if args.cron_cmd == "remove" or not getattr(args, "no_schedule", False):
+            report.fail(str(exc))
+        current = ""
+    if args.cron_cmd == "remove":
+        report.add("crontab", "would remove the ferret block (files kept)" if token_cron.installed_block(current)
+                   else "no ferret block on this node: nothing to remove")
+        return report.print()
+    setup = _cron_setup(args)
+    if args.cron_cmd == "run":
+        task_args = ["refresh", args.task.split("_", 1)[1]] if args.task.startswith("refresh_") else ["validate"]
+        report.add("would run", f"GLOBUSIRI_CRON_ENV={setup.env_file} {setup.runner} {' '.join(task_args)}")
+        return report.print()
+    report.add("would write", [f"{setup.runner} (runner, mode 755)",
+                               f"{setup.env_file} (mode 600)" + ("" if args.force or not setup.env_file.exists()
+                                                                 else ": kept, it exists (--force rewrites it)")])
+    if args.no_schedule:
+        report.add("schedule", "none (--no-schedule)")
+    elif setup.scheduler == "acron":
+        report.add("would write", f"{setup.dir / 'acrontab.txt'} (lines to add with `acrontab -e`)")
+    else:
+        verb = "replace" if token_cron.installed_block(current) else "add"
+        report.add("crontab", f"would {verb} the ferret block on {setup.host}:")
+        report.add("", token_cron.block(setup).rstrip("\n").splitlines())
+    return report.print()
+
+
 def add_parsers(sub) -> None:
     auth = sub.add_parser("auth", help="GlobusIRI tokens: refresh, status, cron")
     a_sub = auth.add_subparsers(dest="auth_cmd", required=True, metavar="ACTION")
@@ -133,6 +183,7 @@ def add_parsers(sub) -> None:
     sp.add_argument("--kinds", default=",".join(TOKEN_KINDS), help="token kinds (iri,https; add e2e for Transfer)")
     sp.add_argument("--min-lifetime", help="renew when less is left (default $FERRET_TOKEN_MIN_LIFETIME or 2h)")
     sp.add_argument("--offline", action="store_true", help="skip asking the facility whether the tokens work")
+    dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_auth_refresh)
     sp = a_sub.add_parser("status", help="token expiry, and whether the facility accepts them")
     sp.add_argument("--offline", action="store_true", help="expiry only; do not ask the facility")
@@ -153,6 +204,8 @@ def _add_cron(a_sub) -> None:
     for action, text in helps.items():
         sp = c_sub.add_parser(action, help=text)
         sp.set_defaults(fn=cmd_auth_cron)
+        if action in ("install", "remove", "run"):
+            dryrun.add_args(sp)
         if action == "remove":
             continue
         if action == "run":

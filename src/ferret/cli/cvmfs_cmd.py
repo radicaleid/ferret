@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..exitcodes import ALIEN, CLI
+from . import dryrun
 from .common import note, site_for
 
 # the job's verdict -> this command's exit code
@@ -46,6 +47,8 @@ def cmd_alien(args):
             note("[ferret] --wait applies to clean --apply only (a list changes nothing)")
     if up.wait:
         note(f"[ferret] the job waits up to {up.wait_s() // 60} min for jobs' live leases to end")
+    if dryrun.wanted(args):
+        return _alien_dry_run(args, site, up)
     if args.render_only:
         from ..env import bundle_dir
         bundle = A.job_bundle(site, up, bundle_dir(site.get("profile"), f"cvmfs-alien-{up.action}"))
@@ -60,6 +63,21 @@ def cmd_alien(args):
         return CLI.OK
     print(A.to_markdown(report))
     return VERDICT_EXIT[A.exit_code(report)]
+
+
+def _alien_dry_run(args, site: dict, up) -> int:
+    """cvmfs alien ACTION --dry-run: the upkeep job that would be submitted, checked offline."""
+    from .. import cvmfs_alien as A
+    from ..env import bundle_dir
+    report = dryrun.Report(f"cvmfs alien {up.action}")
+    report.add("cache folder", f"{up.dir} (on the facility; the job would {up.action} it)")
+    if up.action == "clean":
+        report.add("files", "would be removed" if up.apply else "would only be listed (no --apply)")
+    real_bundle = bundle_dir(site.get("profile"), f"cvmfs-alien-{up.action}")
+    dryrun.check_rendered_job(args, report, real_bundle, lambda folder: A.job_bundle(site, up, folder))
+    if not args.render_only and not args.no_wait:
+        report.add("then", f"wait for it (poll {args.poll} s) and save its report under {out_root()}/<run id>/")
+    return report.print()
 
 
 def cmd_alien_report(args):
@@ -95,6 +113,7 @@ def add_parsers(sub) -> None:
         sp.add_argument("--poll", type=int, default=60, help="seconds between status passes (60)")
         sp.add_argument("--no-wait", action="store_true", help="submit and return; read it later with `report RUN`")
         sp.add_argument("--render-only", action="store_true", help="write the job bundle and print its path; submit nothing")
+        dryrun.add_args(sp, keep_temp=True)
         sp.set_defaults(fn=cmd_alien)
 
     sp = al.add_parser("setup", help="create the folder (group-writable, setgid) and CVMFS's layout, then check it")
