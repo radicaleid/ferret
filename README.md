@@ -43,6 +43,27 @@ ferret --version
 
 With pip, and from another project: [reference, "Install"](docs/reference.md#install).
 
+## Quick start: Crux
+
+From your clone (its folder may have another name, e.g. `ferret-cleanup`), with GlobusIRI's work area in a folder next to it:
+
+```bash
+cd ferret                                                    # your clone
+export GLOBUSIRI_WORK_DIR="$(cd .. && pwd)/globusiri_work"   # an absolute path (see below)
+uv sync --extra iri                                          # first time, and after pulling changes
+. ./setup.sh
+globusiri init                                               # first time: writes $GLOBUSIRI_WORK_DIR/config/sites.yaml
+globusiri iri login ALCF_CRUX
+globusiri https login ALCF_CRUX
+globusiri validate                                           # asks the facility: logins, endpoints, paths
+ferret --site crux auth status --offline                     # Ferret's view of the tokens (expiry only)
+```
+
+- **`GLOBUSIRI_WORK_DIR` must be an absolute path.** A relative one such as `../globusiri_work` points somewhere else as soon as a command runs from another folder, and the link `setup.sh` makes to `sites.yaml` (in `$FERRET_HOME/user/`) would point nowhere.
+- **In a new shell,** only the `export` and `. ./setup.sh` are needed. The logins last until the facility's login expires (30 days for IRI and HTTPS); `globusiri validate` says when one is needed again.
+- **Before the first job:** put your project and run area into `sites.yaml`, and Crux's image settings into `$FERRET_HOME/user/config.yaml` (steps 1 and 3 below). Then run `ferret --site crux vet --dry-run`.
+- **Perlmutter:** the same steps with `NERSC_Perlmutter` and `--site perlmutter`.
+
 ## Set up your accounts and logins
 
 Nothing personal is in this repository. Your project, run areas and logins live in your own files:
