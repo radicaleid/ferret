@@ -291,6 +291,11 @@ def finish(view: dict) -> dict:
             view["results"] = RS.unpack(run_id, tgz)
         except Exception as exc:             # a broken archive must not hide the run's status
             view["results_error"] = f"{type(exc).__name__}: {exc}"
+    if view.get("results"):                  # the script's own exit codes (--payload-exit), when recorded
+        from .payload_exit import from_results
+        payload = from_results(RS.files_dir(run_id))
+        if payload:
+            view["payload"] = payload
     if view.get("status") in ("finished", "failed", "cancelled") and local("local.job_logs"):
         try:                                 # the scheduler's stdout and stderr beside the results
             view["job_logs"] = RS.copy_job_logs(run_id, view.get("local_run_dir")) or None

@@ -12,8 +12,9 @@
 # Why each option:
 #   --upload THIS FOLDER   sends spot_numa.sh with the job: the SPOT script sources it from its own folder
 #   --setup                ATLAS's setup and the release, inside the container, before the script
-#   (no exit option)       the SPOT script writes Sim_tf's exit code to __exitcode and itself exits 0,
-#                          so the job ends OK and brings back its logs; read __exitcode in the results
+#   --payload-exit log     Sim_tf's failure is a result to look at, not a failed Ferret job: its exit
+#   --payload-exit-file    code (the script writes it to __exitcode and itself exits 0) is recorded in
+#                          the job log, run.json and `ferret status`
 #   one task, one node     spot_numa.sh decides the placement (numactl/taskset on NUMA node 0), so
 #                          Ferret pins nothing; a whole node, so node 0's CPUs are all the job's (on a
 #                          shared queue numactl could be refused them)
@@ -30,6 +31,7 @@ extra=()
 ferret_adopt "$site" \
     --upload "$here" \
     --setup "setupATLAS -q; asetup Athena,$ATHENA_RELEASE" \
+    --payload-exit log --payload-exit-file __exitcode \
     --set resources.n_node=1 --set resources.n_task_per_node=1 \
     --set resources.walltime="${WALLTIME:-30m}" \
     --results-exclude '*.pool.root' --results-exclude '*.db' \

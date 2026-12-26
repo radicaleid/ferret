@@ -91,11 +91,11 @@ ferret status <run id> --watch                                    # until it end
 ```bash
 MODE=dry-run SITE=perlmutter ATHENA_RELEASE=25.0.40 bash examples/spot/run_fullsim.sh
              SITE=perlmutter ATHENA_RELEASE=25.0.40 bash examples/spot/run_fullsim.sh
-ferret status <run id> --watch          # until it ends; Sim_tf's own exit code is in task_0/work/__exitcode
+ferret status <run id> --watch          # ends with "payload: exit 0 (task 0) (log)": Sim_tf's exit code
 ferret record <run id>                  # time, CPU, memory, nodes, storage
 ```
 
-SPOT's script writes Sim_tf's exit code to `__exitcode` and itself exits 0, so the job ends OK and brings back its logs even when Sim_tf fails: read `__exitcode` in the results. `NTHREADS`, `NEVENTS`, `WALLTIME`, `QUEUE` and `SPOT_NUMA_DISABLE=1` change the job; [examples/README.md](examples/README.md) lists the other examples.
+Sim_tf's exit code is recorded, not the job's (`--payload-exit log --payload-exit-file __exitcode`): a failing Sim_tf is a result to look at, and the run still brings back its logs. `NTHREADS`, `NEVENTS`, `WALLTIME`, `QUEUE` and `SPOT_NUMA_DISABLE=1` change the job; [examples/README.md](examples/README.md) lists the other examples.
 
 What each exit code means: [reference, "Exit codes"](docs/reference.md#exit-codes). A dry run that ends with 3 says which login is missing.
 
@@ -110,6 +110,15 @@ A dry run:
 - exits 0 when the checks pass, 1 when it could not check, 3 when a login is needed (an expired token with a refresh token is fine: the real submit renews it), 5 when the real submit would stop at warnings.
 
 Files a dry run must render to check them go to a temporary folder that is removed afterwards, also when a check fails. `--keep-temp` keeps it, under `$FERRET_HOME/tmp/dry-run/<time>/`, for debugging.
+
+## The script's own exit code
+
+By default the script's exit code is the job's. For test jobs whose failure is a result, not a broken run (ART tests, SPOT jobs), `ferret adopt` takes:
+
+- `--payload-exit log`: the script's code is recorded; the job then fails only on Ferret's own steps (setup 98, container, `/cvmfs`: exit codes 87-99), told apart by when they happen, not by number. A task Ferret stopped before the walltime still ends with the script's code;
+- `--payload-exit-file FILE`: read the code from FILE (relative to the task's folder), for scripts that write it there and exit 0 themselves. FILE is removed before the script starts, so an earlier attempt's file is never read, and a FILE saying 0 does not hide the script's own failure. If FILE is missing (the script crashed or was killed first), the script's own non-zero code is recorded, else `missing`. With `propagate`, a missing FILE ends the task with 87, and a code outside 0-255 with 1.
+
+Both can also be set per site (`payload: {exit: log, exit_file: __exitcode}` in the site profile). The codes, keyed by task id, are in the task's log, in `task_<N>/work/ferret_payload_exit.<N>`, in `run.json` (`payload`, and `job_record.payload` with a job record), and on a `payload:` line of `ferret status` and `ferret record`. Plain scripts only (those Ferret wraps in its batch script).
 
 ## What Ferret writes, and where
 

@@ -69,6 +69,7 @@ class Request:
     setup_files: dict = field(default_factory=dict)  # --setup-script copies to send: {input name: path}
     command_context: dict = field(default_factory=dict)  # what write_command() needs (build() fills it)
     stop: dict | None = None                   # early_stop.plan(): when and how the tasks are stopped
+    payload_exit: dict | None = None           # payload_exit.resolve(): the script's exit code, kept or only recorded
     tasks_per_node: int | None = None          # tasks per node when the IRI is asked for one leader per node
 
 
@@ -497,10 +498,11 @@ def resources(req: Request, site: dict) -> dict:
 def build(call: Call, site: dict, run_name: str, placement: Placement | None = None,
           container: Container | None = None, stageout: list[str] | None = None,
           *, results: dict | None = None, outputs: dict | None = None,
-          stop: dict | None = None) -> tuple[dict, Request]:
+          stop: dict | None = None, payload_exit: dict | None = None) -> tuple[dict, Request]:
     """The GlobusIRI job dict for one captured submission (inputs under @bundle/ are written later).
     `outputs` (ferret.outputs.resolve()): what the job writes; `results`: the results.tgz limits
-    (jobscript.results_settings), whether it is made at all is outputs["results"]."""
+    (jobscript.results_settings), whether it is made at all is outputs["results"]. `payload_exit`
+    (payload_exit.resolve()): plain scripts only, passed to the site batch script as FERRET_PAYLOAD_EXIT*."""
     from .. import outputs as O
     outputs = outputs if outputs is not None else O.resolve()
     parts, label = O.record_parts(outputs), bool(outputs.get("log.stamp"))
@@ -530,6 +532,10 @@ def build(call: Call, site: dict, run_name: str, placement: Placement | None = N
                 lines, req.setup_files = setup_lines(steps)
                 req.env["FERRET_SETUP"] = "\n".join(lines)
             container = None
+        if payload_exit is not None:              # the script's exit code: kept, or only recorded
+            from .. import payload_exit as PE
+            req.payload_exit = payload_exit
+            req.env.update(PE.env(payload_exit))
         # what the submission exported goes into the container too (FERRET_* always does)
         own = sorted(k for k in req.env if not k.startswith("FERRET_"))
         if own:
@@ -541,6 +547,11 @@ def build(call: Call, site: dict, run_name: str, placement: Placement | None = N
         container = None
     elif container and container.swtype:
         req.notes.append("--swtype applies to the site batch script's ALRB container only; ignored")
+    if not call.batch and payload_exit is not None:
+        from ..payload_exit import is_default
+        if not is_default(payload_exit):
+            req.warnings.append("--payload-exit / --payload-exit-file apply to plain scripts (Ferret's batch "
+                                "script) only; this job's exit code stays its own")
     if req.script_name:                           # always sent: sbatch/qsub copy the script too
         if req.script_name in inputs and inputs[req.script_name] != req.script_path:
             req.script_name = "batch_" + req.script_name

@@ -17,6 +17,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from . import payload_exit
 from .archive import safe_extract
 from .parsers import (first_event, globusiri_block, hardware_block, load_timeline, scheduler_block, storage_block,
                       stop_block, task_cgroups_block, usage_block)
@@ -180,6 +181,7 @@ def build(info_root: Path, run_dir: Path | None = None) -> dict:
         "host": hw["host"],
         "container": hw.get("container"),
         "usage": usage_block(info),
+        "payload": payload_exit.record_block(info),       # --payload-exit / --payload-exit-file
         "task_cgroups": task_cgroups_block(info),
         "stop": stop_block(info, _pilot_signal_codes()),
         "storage": storage_summary(storage, end_usage, inodes),
@@ -270,6 +272,8 @@ def summary(rec: dict) -> list[str]:
         lines.append(f"ferret's record: {_secs(before)} before the script, {_secs(after)} after it (task 0)")
     if job := (rec.get("usage") or {}).get("job"):
         lines.append(usage_line(job))
+    if payload_line := payload_exit.summary_line(rec.get("payload")):
+        lines.append(payload_line)
     return lines
 
 

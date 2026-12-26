@@ -285,6 +285,9 @@ def say_results(st: dict) -> None:
             note(f"[ferret] {line}")
     elif st.get("results_error"):
         note(f"[ferret] results.tgz could not be unpacked: {st['results_error']}")
+    from ..payload_exit import summary_line
+    if line := summary_line(st.get("payload")):
+        note(f"[ferret] {line}")
     if st.get("run_info"):
         note(f"[ferret] run summary (site, request, scheduler, results, record): {st['run_info']}")
     elif st.get("run_info_error"):
