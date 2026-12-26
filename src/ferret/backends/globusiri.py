@@ -27,27 +27,122 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..env import get as setting   # FERRET_<NAME>
 from ..runstates import RUN_DONE
+from ..timeutil import parse_duration
 from . import base
 from .base import Backend, BackendError, RunInfo
-# What a Globus Compute layer reuses (client, tokens, staging) lives in globus_common; it is imported
-# here under the same names, so `ferret.backends.globusiri.client` etc. keep working for callers.
-from .globus_common import (  # noqa: F401  (re-exported)
-    _cli_refresh,
-    _expiry,
-    _seconds,
-    client,
-    default_site,
-    ensure_tokens,
-    job_site_kinds,
-    token_summary,
-)
 
 # GlobusIRI keeps token and run state in files: callers that follow several runs in threads take turns
 LOCK = threading.Lock()
 # the line GlobusIRI's daemon echoes after each pass that had runs: "[<time>] pass <N>: ..."
 DAEMON_PASS_LINE = re.compile(r"\bpass \d+:")
 DAEMON_BUSY = "another globusiri daemon"          # its error when one already runs for this WORK_DIR
+
+
+def client():
+    """A GlobusIRI API object (BackendUnavailable when the package is missing)."""
+    try:
+        from globusiri import GlobusIRI
+    except ImportError as exc:
+        raise base.BackendUnavailable("globusiri not installed: pip install globusiri, then `globusiri init`, "
+                                      "`globusiri iri login` and `globusiri https login <GlobusIRI site>`") from exc
+    return GlobusIRI()
+
+
+# ============================================================================ tokens
+
+def default_site() -> str:
+    """The GlobusIRI site when a job file names none: $FERRET_GLOBUSIRI_SITE, else the default site
+    profile's globusiri_site (configs/defaults)."""
+    from ..site import default_globusiri_site
+    return default_globusiri_site()
+
+
+def job_site_kinds(job_yaml: str | Path | None) -> tuple[str, list[str]]:
+    """Site and token kinds a GlobusIRI job file needs (iri + https; e2e when Transfer staging is on)."""
+    import yaml
+    try:
+        job = yaml.safe_load(Path(job_yaml).read_text()) if job_yaml else {}
+    except (OSError, yaml.YAMLError):
+        job = {}
+    job = job if isinstance(job, dict) else {}
+    kinds = ["iri", "https"]
+    e2e = (job.get("staging") or {}).get("e2e") or job.get("e2e") or {}
+    if isinstance(e2e, dict) and e2e.get("enabled"):
+        kinds.append("e2e")
+    return str(job.get("site") or default_site()), kinds
+
+
+def _expiry(g, kind: str, site: str) -> float | None:
+    try:
+        for tr in g.token_status(kind, None if kind == "e2e" else site, raise_errors=False):
+            if getattr(tr, "error", None) is None and getattr(tr.result, "expires_at", None):
+                return float(tr.result.expires_at)
+    except Exception:
+        pass
+    return None
+
+
+def _seconds(life: str) -> float:
+    """A token lifetime ('90m', '2h', '1d'; a plain number is seconds); refuses what it cannot read."""
+    seconds = parse_duration(life, bare="s")
+    if seconds is None:
+        raise ValueError(f"token lifetime {life!r} not understood (FERRET_TOKEN_MIN_LIFETIME): use e.g. 90m, 2h, 1d")
+    return seconds
+
+
+def _cli_refresh(kind: str, site: str) -> str | None:
+    """Fallback: `globusiri <kind> refresh <site>` (the command GlobusIRI's own messages give)."""
+    import shutil
+    import subprocess
+    import sys
+    exe = shutil.which("globusiri") or str(Path(sys.executable).with_name("globusiri"))
+    cmd = [exe, kind, "refresh"] + ([] if kind == "e2e" else [site])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"{' '.join(cmd)}: {exc}"
+    return None if r.returncode == 0 else f"{' '.join(cmd)}: rc={r.returncode} {(r.stderr or r.stdout).strip()[-300:]}"
+
+
+def ensure_tokens(g, site: str, kinds=("iri", "https"), min_lifetime: str | None = None) -> list[dict]:
+    """Refresh the access tokens that expire within min_lifetime (never prompts), then verify the
+    new expiry. API first (GlobusIRI.refresh), `globusiri <kind> refresh <site>` as fallback.
+    Raises BackendError when a token is still not valid afterwards (a login is needed)."""
+    life = min_lifetime or setting("TOKEN_MIN_LIFETIME", "2h")
+    need = _seconds(life)
+    done, problems = [], []
+    for kind in kinds:
+        tgt = None if kind == "e2e" else site
+        before = _expiry(g, kind, site)
+        if before and before - time.time() > need:
+            done.append({"kind": kind, "target": site, "refreshed": False, "expires_at": before,
+                         "message": f"valid for {(before - time.time()) / 3600:.1f} h"})
+            continue
+        err = None
+        try:
+            for r in g.refresh(kind, tgt, min_lifetime=life, raise_errors=False):
+                if getattr(r, "error", None) is not None:
+                    err = f"{type(r.error).__name__}: {r.error}"
+        except Exception as exc:                       # API mismatch etc.: try the CLI
+            err = f"{type(exc).__name__}: {exc}"
+        after = _expiry(g, kind, site)
+        if not after or after - time.time() <= 60:
+            cli_err = _cli_refresh(kind, site)
+            after = _expiry(g, kind, site)
+            if cli_err:
+                err = f"{err}; {cli_err}" if err else cli_err
+        if after and after - time.time() > 60:
+            done.append({"kind": kind, "target": site, "refreshed": True, "expires_at": after,
+                         "message": f"refreshed; valid for {(after - time.time()) / 3600:.1f} h"})
+        else:
+            problems.append(f"{kind} {site}: still expired after refresh ({err or 'no error reported'})")
+    if problems:
+        raise BackendError("token refresh failed: " + "; ".join(problems)
+                           + f". If the refresh token expired, log in once: globusiri iri login {site} && "
+                             f"globusiri https login {site}")
+    return done
 
 
 # ============================================================================ runs on this machine
@@ -241,10 +336,10 @@ class GlobusIRIBackend(Backend):
     # ------------------------------------------------------------------ the run's life
     def submit(self, job_file, run_id, *, validate=True, sets=None, dry_run=False, max_attempts=None) -> dict:
         g = client()
-        if dry_run:
-            return self._check_submission(g, job_file, run_id, sets)
         from .. import gpaths              # local WORK_DIR layout (GlobusIRI creates the remote run dir)
         created = [r for r in gpaths.check_local(gpaths.create_enabled()) if r.status == gpaths.CREATED]
+        if dry_run:
+            return {"dry_run": True, "result": g.job_submit(job_file, run_id=run_id, dry_run=True, validate=False)}
         site, kinds = job_site_kinds(job_file)
         tokens = ensure_tokens(g, site, kinds)
         extra = {}
@@ -274,20 +369,6 @@ class GlobusIRIBackend(Backend):
             if fixes:                                      # what GlobusIRI says to do, in one place
                 out["fix"] = list(dict.fromkeys(fixes))
         return out
-
-    def _check_submission(self, g, job_file, run_id, sets) -> dict:
-        """The dry run of submit(): GlobusIRI renders the job offline (its job_submit dry run contacts
-        nothing and leaves no run dir), and Ferret adds read-only token and local path checks.
-        Returns {dry_run, backend, site, result: {run_id, script, job_spec, skipped_inputs}, tokens,
-        local_paths}. Writes and refreshes nothing."""
-        from dataclasses import asdict
-
-        from .. import gpaths
-        site, kinds = job_site_kinds(job_file)
-        result = g.job_submit(job_file, run_id=run_id, set=list(sets or []) or None, dry_run=True, validate=False)
-        return {"dry_run": True, "backend": self.name, "site": site, "result": result,
-                "tokens": token_summary(g, site, kinds),
-                "local_paths": [asdict(r) for r in gpaths.check_local(create=False, dry_run=True)]}
 
     def _renew_rejected_and_reopen(self, g, run_id, state, site) -> dict:
         """GlobusIRI's validate found a token the facility rejects though it has not expired
@@ -408,10 +489,6 @@ class GlobusIRIBackend(Backend):
     def run_state(self, run_id) -> dict:
         return _read_state(run_id)
 
-    def stale_runs(self) -> list[str]:
-        """Runs the index lists as going whose saved state is gone (what reindex() would drop); read-only."""
-        return stale_index_runs(client())
-
     def reindex(self, log=print) -> None:
         """Rebuild GlobusIRI's run index from the saved states (`globusiri runs --reindex`)."""
         g = client()
@@ -482,8 +559,7 @@ class _DaemonHook:
         self.last_check = 0.0
         self.watched: set[str] = set()          # every run seen active since the watch started
 
-    def echo(self, *args, **_kwargs) -> None:
-        """GlobusIRI's daemon calls this like print(); keyword options (err=, ...) are ignored."""
+    def echo(self, *args, **kwargs) -> None:
         text = " ".join(str(a) for a in args)
         if DAEMON_PASS_LINE.search(text):
             self.pass_seen = True

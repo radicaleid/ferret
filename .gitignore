@@ -1,29 +1,15 @@
-# ---- Python and tools ---------------------------------------------------------------------------
 __pycache__/
 *.pyc
-*.egg-info/
-build/
-dist/
 .pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# ---- virtual environments -----------------------------------------------------------------------
 .venv/
-venv/
-env/
-
-# ---- Ferret's local folders: settings copies, bundles, results, scratch (per person, per machine) --
-ferret_local/
 bundles/
+dist/
+ferret_local/
 results/
-scratch/
-*.log
 
-# ---- credentials, tokens and local secrets: never committed ---------------------------------------
+# credentials and local secrets: never committed
 .env
 .env.*
-!.env.example
 *.pem
 *.key
 *.p12
@@ -32,8 +18,3 @@ scratch/
 cron.env
 secrets.yaml
 credentials.yaml
-# Globus / GlobusIRI / Globus Compute token stores and caches
-storage.db
-.globus*/
-.globus_compute/
-.funcx/

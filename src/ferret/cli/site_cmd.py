@@ -6,7 +6,6 @@ from pathlib import Path
 
 from ..exitcodes import CLI
 from ..site import globusiri_sites_path
-from . import dryrun
 from .common import json_arg, note, site_for
 
 
@@ -16,8 +15,6 @@ def cmd_site_discover(args):
     from ..configs import discovery_dir
     site = site_for(args)
     out = Path(args.out) if args.out else discovery_dir()
-    if dryrun.wanted(args):
-        return _discover_dry_run(args, site, out)
     if args.run:
         source = _record_of(args.run)
         if source is None:
@@ -33,27 +30,6 @@ def cmd_site_discover(args):
             return CLI.FAILED
     print(discovery.to_markdown(facts))
     return CLI.OK
-
-
-def _discover_dry_run(args, site: dict, out: Path) -> int:
-    """site discover --dry-run: what the discovery would write (and, without RUN, the job it would submit)."""
-    from .. import discovery
-    from ..configs import discovered_dir
-    from ..env import bundle_dir
-    profile = site.get("profile", "site")
-    report = dryrun.Report("site discover")
-    if args.run:
-        source = _record_of(args.run)
-        report.add("would parse", source or f"{args.run} (no record archive found)")
-        report.add("would write", f"{out / Path(str(args.run)).name}/ (discovery.json, discovery.md)")
-    else:
-        real_bundle = bundle_dir(profile, f"discovery-{profile}")
-        dryrun.check_rendered_job(args, report, real_bundle,
-                                  lambda folder: discovery.job_bundle(site, folder, queue=args.queue))
-        report.add("then", f"wait for it (poll {args.poll} s), write {out}/<run id>/ (discovery.json, discovery.md)")
-    if not args.no_install:
-        report.add("would install", f"{discovered_dir() / (profile + '.yaml')} (site overrides)")
-    return report.print()
 
 
 RECORD_ARCHIVES = ("jobrecord.tgz", "telemetry.tgz")     # what a discovery run brings back, newest name first
@@ -96,12 +72,8 @@ def cmd_site_paths(args):
     """GlobusIRI paths, local and on the facility: exist? create the missing ones unless switched off."""
     from .. import gpaths
     site = site_for(args, quiet=True)
-    dry = dryrun.wanted(args)
-    rows = gpaths.check(site["globusiri_site"], create=gpaths.create_enabled(args.no_create) and not dry,
-                        remote=not args.offline, sites_yaml=globusiri_sites_path(args.globusiri_sites),
-                        dry_run=dry)
-    if dry and not args.json:
-        print("DRY RUN: ferret site paths (nothing was created)")
+    rows = gpaths.check(site["globusiri_site"], create=gpaths.create_enabled(args.no_create),
+                        remote=not args.offline, sites_yaml=globusiri_sites_path(args.globusiri_sites))
     print(json.dumps(gpaths.as_dicts(rows), indent=2) if args.json else "\n".join(r.line() for r in rows))
     return CLI.FAILED if any(r.status in gpaths.BAD for r in rows) else CLI.OK
 
@@ -117,7 +89,6 @@ def add_parsers(sub) -> None:
         sp.add_argument("--no-install", action="store_true", help="do not install the site overrides")
         sp.add_argument("--queue", help="queue for the discovery job (default: the site's default)")
         sp.add_argument("--poll", type=int, default=60, help="seconds between status passes (60)")
-        dryrun.add_args(sp, keep_temp=True)
         sp.set_defaults(fn=cmd_site_discover)
     for parent, name in ((site_sub, "show"), (sub, "den")):
         sp = parent.add_parser(name, help="assembled site profile (add-ons, discovered overrides, GlobusIRI)"
@@ -139,5 +110,4 @@ def add_parsers(sub) -> None:
     json_arg(sp)
     sp.add_argument("--no-create", action="store_true", help="only check; create nothing")
     sp.add_argument("--offline", action="store_true", help="local paths only (no IRI calls)")
-    dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_site_paths)

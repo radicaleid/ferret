@@ -1,28 +1,5 @@
 # Changelog
 
-## Unreleased: cleanup and Globus Compute preparation (branch chore/cleanup-and-globus-compute-prep)
-
-No job format change (still 40): bundles rendered before keep working.
-
-### Added
-- **`--dry-run` on every command that writes, deletes or submits** (`submit`, `adopt submit/render/batch`, `site discover`, `site paths`, `vet`, `init`, `config update`, `status`, `cancel`, `fetch`, `retry`, `resubmit`, `results`, `runs --reindex`, `record`, `auth refresh`, `auth cron install/remove/run`, `cvmfs alien setup/check/clean`), plus `FERRET_SETUP_DRY_RUN=1 source setup.sh` and `globusiri_cron.sh --dry-run`. Read-only checks, then a `DRY RUN:` report (project, queue, resources, run area, uploads, downloads, the job's command, token expiry, folders that would be created); nothing written, changed or submitted; exit 0 when the checks pass, 1 when it could not check, 3 when a token is expired and has no refresh token (an expired access token with a refresh token passes: the real submit renews it). Rendered files go to a temporary folder removed afterwards (`--keep-temp` keeps it). A dry run never runs your script (`adopt` capture mode is refused).
-- **Test jobs for a new setup:** `examples/smoke/run_hello.sh` (the smallest real job) and `examples/spot/run_fullsim.sh` (SPOT's FullSim ttbar MT job, SPOT's scripts unchanged). `examples/env.sh` takes `MODE=dry-run`.
-- **`backends/globus_common.py`:** the GlobusIRI client, token renewal (`ensure_tokens`, read-only `token_summary`) and `stage_in` / `stage_out`, shared by the GlobusIRI backend and a future Globus Compute layer; `backends/globuscompute.py` documents each extension point. The old names in `backends.globusiri` still work.
-- **`.env.example`** with every variable Ferret reads, and a README for colleagues (architecture, setup, test jobs, dry runs, what Ferret writes where, extending with Globus Compute); the full manual moved to `docs/reference.md`.
-
-### Changed
-- **`~/.ferret` (before 0.4.0) is no longer moved automatically.** `ferret init --migrate-old-state` copies its discovered overrides into `$FERRET_HOME`; the originals stay. Until then, every command says so in one line.
-- **`cvmfs.cache.lustre_root` defaults to `/tmp/ferret_cvmfsexec-$USER`** (was `/tmp/ferret_cvmfsexec`, shared by everyone on a node). Only where no profile and no GlobusIRI work dir set it (not on Crux). Work areas left in the old `/tmp/ferret_cvmfsexec` are no longer swept by the ended-job cleanup: remove them by hand if any remain.
-- **`submit --dry-run` no longer creates GlobusIRI's local folders,** and passes `--set` values to GlobusIRI's check.
-- `examples/env.sh` has no default `ATHENA_TEST` (a dated nightly path); the ART example asks for it.
-- `.gitignore` covers Globus token stores (`storage.db`, `.globus*/`, `.globus_compute/`), logs, virtualenvs and caches, and keeps `.env.example`.
-
-### Removed
-- `resources.clear_cache` (unused).
-
-### Fixed
-- Two tests failed when GlobusIRI was installed (`test_paths`, `test_facility`); they no longer depend on it.
-
 ## Unreleased (0.4.1)
 
 Job format 29. To be checked on Crux and Perlmutter with a format-29 job per site before the tag.

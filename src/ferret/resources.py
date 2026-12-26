@@ -30,6 +30,10 @@ def table() -> dict:
     return {"names": data.get("names") or {}, "retired": data.get("retired") or {}}
 
 
+def clear_cache() -> None:
+    table.cache_clear()
+
+
 def current_name(key: str) -> str:
     """Ferret's current name for `key` (a retired one translated), without a warning."""
     return table()["retired"].get(key, key)
