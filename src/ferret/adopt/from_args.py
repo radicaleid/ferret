@@ -53,7 +53,13 @@ def plan_from_args(args, site: dict):
                 outputs=outputs_from_args(args),
                 results={"max_file_mb": args.results_max_file_mb, "max_total_mb": args.results_max_total_mb,
                          "exclude": args.results_exclude or None},
-                stop=stop_from_args(args))
+                stop=stop_from_args(args), payload_exit=payload_exit_from_args(args, site))
+
+
+def payload_exit_from_args(args, site: dict) -> dict:
+    """--payload-exit / --payload-exit-file over the site profile's payload: block (ferret.payload_exit)."""
+    from ..payload_exit import resolve
+    return resolve(getattr(args, "payload_exit", None), getattr(args, "payload_exit_file", None), site)
 
 
 def stop_from_args(args) -> dict:

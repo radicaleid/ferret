@@ -2,11 +2,12 @@
 
 ## Unreleased: cleanup and Globus Compute preparation (branch chore/cleanup-and-globus-compute-prep)
 
-No job format change (still 40): bundles rendered before keep working.
+Job format 41: bundles rendered before it are refused until rendered again (`ferret adopt render`), as for every format change.
 
 ### Added
 - **`--dry-run` on every command that writes, deletes or submits** (`submit`, `adopt submit/render/batch`, `site discover`, `site paths`, `vet`, `init`, `config update`, `status`, `cancel`, `fetch`, `retry`, `resubmit`, `results`, `runs --reindex`, `record`, `auth refresh`, `auth cron install/remove/run`, `cvmfs alien setup/check/clean`), plus `FERRET_SETUP_DRY_RUN=1 source setup.sh` and `globusiri_cron.sh --dry-run`. Read-only checks, then a `DRY RUN:` report (project, queue, resources, run area, uploads, downloads, the job's command, token expiry, folders that would be created); nothing written, changed or submitted; exit 0 when the checks pass, 1 when it could not check, 3 when a token is expired and has no refresh token (an expired access token with a refresh token passes: the real submit renews it). Rendered files go to a temporary folder removed afterwards (`--keep-temp` keeps it). A dry run never runs your script (`adopt` capture mode is refused).
-- **Test jobs for a new setup:** `examples/smoke/run_hello.sh` (the smallest real job) and `examples/spot/run_fullsim.sh` (SPOT's FullSim ttbar MT job, SPOT's scripts unchanged). `examples/env.sh` takes `MODE=dry-run`.
+- **`adopt --payload-exit propagate|log` and `--payload-exit-file FILE`** (site profile `payload.exit`, `payload.exit_file`): record the script's own exit code instead of failing the job with it; Ferret's own failures (setup, container, `/cvmfs`) still fail it. Codes per task in the task log, `task_<N>/work/ferret_payload_exit.<N>`, `jobinfo/payload_exit/<N>.tsv`, `run.json` (`payload`, `job_record.payload`) and a `payload:` line of `ferret status` / `ferret record`. The exit file is removed before the script starts, and a file saying 0 does not hide the script's failure; a missing file records the script's own non-zero code, else `missing`. In log mode a task Ferret stopped before the walltime still ends with the script's code. In propagate mode a missing exit file ends the task with the new job code 87 (`exitcodes.JOB.PAYLOAD_EXIT_MISSING`), and a code outside 0-255 with 1. The per-task file is `ferret_payload_exit.<task>` (tasks sharing a folder don't overwrite it); the record's `jobinfo/payload_exit/<N>.tsv` is one file per task, written only with a job record.
+- **Test jobs for a new setup:** `examples/smoke/run_hello.sh` (the smallest real job) and `examples/spot/run_fullsim.sh` (SPOT's FullSim ttbar MT job, SPOT's scripts unchanged, `--payload-exit log --payload-exit-file __exitcode`). `examples/env.sh` takes `MODE=dry-run`.
 - **`backends/globus_common.py`:** the GlobusIRI client, token renewal (`ensure_tokens`, read-only `token_summary`) and `stage_in` / `stage_out`, shared by the GlobusIRI backend and a future Globus Compute layer; `backends/globuscompute.py` documents each extension point. The old names in `backends.globusiri` still work.
 - **`.env.example`** with every variable Ferret reads, and a README for colleagues (architecture, setup, test jobs, dry runs, what Ferret writes where, extending with Globus Compute); the full manual moved to `docs/reference.md`.
 
@@ -14,7 +15,7 @@ No job format change (still 40): bundles rendered before keep working.
 - **`~/.ferret` (before 0.4.0) is no longer moved automatically.** `ferret init --migrate-old-state` copies its discovered overrides into `$FERRET_HOME`; the originals stay. Until then, every command says so in one line.
 - **`cvmfs.cache.lustre_root` defaults to `/tmp/ferret_cvmfsexec-$USER`** (was `/tmp/ferret_cvmfsexec`, shared by everyone on a node). Only where no profile and no GlobusIRI work dir set it (not on Crux). Work areas left in the old `/tmp/ferret_cvmfsexec` are no longer swept by the ended-job cleanup: remove them by hand if any remain.
 - **`submit --dry-run` no longer creates GlobusIRI's local folders,** and passes `--set` values to GlobusIRI's check.
-- `examples/env.sh` has no default `ATHENA_TEST` (a dated nightly path); the ART example asks for it.
+- `examples/env.sh` has no default `ATHENA_TEST` (a dated nightly path); the ART example asks for it, and records the test's exit code (`--payload-exit log`).
 - `.gitignore` covers Globus token stores (`storage.db`, `.globus*/`, `.globus_compute/`), logs, virtualenvs and caches, and keeps `.env.example`.
 
 ### Removed
