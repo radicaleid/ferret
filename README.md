@@ -116,7 +116,7 @@ ferret status <run id> --watch          # until it ends; Sim_tf's own exit code 
 ferret record <run id>                  # time, CPU, memory, nodes, storage
 ```
 
-SPOT's script writes Sim_tf's exit code to `__exitcode` and itself exits 0, so the job ends OK and brings back its logs even when Sim_tf fails: read `__exitcode` in the results. `NTHREADS`, `NEVENTS`, `WALLTIME`, `QUEUE` and `SPOT_NUMA_DISABLE=1` change the job; [examples/README.md](examples/README.md) lists the other examples.
+SPOT's script writes Sim_tf's exit code to `__exitcode` and itself exits 0, so the job ends OK and brings back its logs even when Sim_tf fails: read `__exitcode` in the results. `NTHREADS`, `NEVENTS`, `WALLTIME`, `QUEUE` and `SPOT_NUMA_DISABLE=1` change the job; On ALCF sites, Sim_tf's AMI lookup needs the proxy shim in [examples/spot/README.md](examples/spot/README.md). [examples/README.md](examples/README.md) lists the other examples.
 
 What each exit code means: [reference, "Exit codes"](docs/reference.md#exit-codes). A dry run that ends with 3 says which login is missing.
 

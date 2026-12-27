@@ -55,7 +55,7 @@ Run these first, each with `MODE=dry-run` before the real submit. `SITE` picks t
 | Example | What it checks |
 |---|---|
 | [run_hello.sh](smoke/run_hello.sh) | the smallest real job ([hello_job.sh](smoke/hello_job.sh): host, CPUs, memory, one file back): login, project, queue, run area and results, with no container or `/cvmfs` |
-| [run_fullsim.sh](spot/run_fullsim.sh) | the Athena test job: SPOT's [FullSim_ttbar_mt_SPOT.sh](spot/FullSim_ttbar_mt_SPOT.sh) (Sim_tf, EVNT to HITS) with [spot_numa.sh](spot/spot_numa.sh), both unchanged; set `ATHENA_RELEASE`. The job ends OK even when Sim_tf fails: its exit code is in `__exitcode` in the results |
+| [run_fullsim.sh](spot/run_fullsim.sh) | the Athena test job: SPOT's [FullSim_ttbar_mt_SPOT.sh](spot/FullSim_ttbar_mt_SPOT.sh) (Sim_tf, EVNT to HITS) with [spot_numa.sh](spot/spot_numa.sh), both unchanged; set `ATHENA_RELEASE`. On ALCF sites, add [sitecustomize.py](spot/sitecustomize.py) by hand: see [spot/README.md](spot/README.md). The job ends OK even when Sim_tf fails: its exit code is in `__exitcode` in the results |
 
 ```bash
 MODE=dry-run SITE=perlmutter bash examples/smoke/run_hello.sh
