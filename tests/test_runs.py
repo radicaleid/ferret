@@ -907,7 +907,6 @@ def test_the_watch_counts_by_queue_against_the_per_user_limits(tmp_path):
     submitting runs, as n/limit where the site profile sets a per-user limit, and says when the queued
     count is at it; the running list adds queued jobs with how long they have waited; a change line
     names the queue, and queued -> running says how long the job waited."""
-    from ferret import watchview
     queue_of = {"a": "debug", "b": "debug", "c": "workq-route", "d": "workq-route", "e": "workq-route"}
     limits = {"debug": {"max_running_user": 1, "max_queued_user": 1}}
     d, out, stream = _display(tmp_path, heartbeat=2, running_every_s=1,

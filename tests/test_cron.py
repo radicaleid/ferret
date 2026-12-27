@@ -106,3 +106,19 @@ def test_cron_install_run_status_remove(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "crontab.txt").read_text() == "0 3 * * * /home/me/backup.sh\n"
 
 
+
+
+def test_acron_install_dry_run_never_reads_the_crontab(tmp_path, monkeypatch, capsys):
+    """lxplus refuses `crontab -l`; install on an acron host never reads it, so its dry run must not."""
+    import ferret.cli as C
+    venv = _cron_env(tmp_path, monkeypatch)
+    deny = tmp_path / "deny"
+    deny.mkdir()
+    (deny / "crontab").write_text("#!/bin/sh\necho 'You are not allowed to use this program (crontab)' >&2\nexit 1\n")
+    (deny / "crontab").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{deny}:{os.environ['PATH']}")
+    cdir = tmp_path / "c"
+    assert C.main(["auth", "cron", "install", "--dry-run", "--profile", "lxplus", "--dir", str(cdir),
+                   "--venv", str(venv), "--work-dir", str(tmp_path / "w")]) == 0
+    out = capsys.readouterr().out
+    assert "acrontab.txt" in out and "NOT READY" not in out and not cdir.exists()

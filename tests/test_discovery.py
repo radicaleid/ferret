@@ -13,6 +13,7 @@ import yaml
 from helpers import (
     FAKE_PBS,
     FAKE_SLURM,
+    HOST_PATH,
     RUN_AFTER_IMAGE,
     crux_site,
     run_command,
@@ -43,7 +44,7 @@ def test_native_discovery_job_pbs(tmp_path):
     job = yaml.safe_load((b / "globusiri_job.yaml").read_text())
     assert job["resources"]["n_node"] == 1 and job["staging"]["https_stageout"]["files"] == ["jobrecord.tgz"]
     assert json.loads((b / "workflow_summary.json").read_text())["kind"] == "discovery"
-    env = {"PATH": f"{FAKE_PBS}:/usr/bin:/bin", "PBS_JOBID": "380999.crux", "HOME": str(tmp_path),
+    env = {"PATH": f"{FAKE_PBS}:{HOST_PATH}", "PBS_JOBID": "380999.crux", "HOME": str(tmp_path),
            "USER": "auser", "FAKE_PBS_STIME": "1795000000"}
     res, run_dir = run_command(job, tmp_path, env)
     assert res.returncode == 0, res.stderr
@@ -174,7 +175,7 @@ def test_discovery_measures_local_storage_apptainer_and_the_cvmfs_download_path(
         (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-crux"))
         res = subprocess.run(["bash", "-c", f'. ./{R.SCRIPT} && collect_node && collect_discovery'],
                              cwd=tmp_path / "run", capture_output=True, text=True, timeout=120,
-                             env={"PATH": f"{tmp_path / 'fakebin'}:/usr/bin:/bin", "FERRET_RUN_DIR": str(tmp_path / "run"),
+                             env={"PATH": f"{tmp_path / 'fakebin'}:{HOST_PATH}", "FERRET_RUN_DIR": str(tmp_path / "run"),
                                   "HOME": str(tmp_path), "USER": "auser", "FERRET_DISCOVERY_TIMEOUT": "60"})
     finally:
         server.shutdown()
@@ -228,7 +229,7 @@ def test_discovery_records_smt_and_the_cvmfsexec_ram_plugin(tmp_path, ram_plugin
     (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-crux"))
     res = subprocess.run(["bash", "-c", f". ./{R.SCRIPT} && cvmfsexec_plugins"], cwd=tmp_path / "run",
                          capture_output=True, text=True, timeout=60,
-                         env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "scratch"), "HOME": str(tmp_path),
+                         env={"PATH": HOST_PATH, "TMPDIR": str(tmp_path / "scratch"), "HOME": str(tmp_path),
                               "FERRET_RUN_DIR": str(tmp_path / "run")})
     assert res.returncode == 0, res.stderr
     assert not list((tmp_path / "scratch").iterdir())                      # the unpacked copy is gone
@@ -271,7 +272,7 @@ def test_a_site_without_cvmfsexec(tmp_path):
     (tmp_path / "run" / R.SCRIPT).write_text(R.collectors(site, "discovery-perlmutter"))
     res = subprocess.run(["bash", "-c", f". ./{R.SCRIPT} && cvmfsexec_plugins"], cwd=tmp_path / "run",
                          capture_output=True, text=True, timeout=60, check=False,
-                         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "FERRET_RUN_DIR": str(tmp_path / "run")})
+                         env={"PATH": HOST_PATH, "HOME": str(tmp_path), "FERRET_RUN_DIR": str(tmp_path / "run")})
     assert res.returncode == 0 and res.stdout.strip() == "configured=no", res.stdout + res.stderr
     info = tmp_path / "rec" / "jobinfo"
     (info / "discovery").mkdir(parents=True)

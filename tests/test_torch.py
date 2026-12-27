@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import run_nodes, test_site, workflow
+from helpers import HOST_PATH, run_nodes, test_site, workflow
 
 from ferret import adopt
 
@@ -32,7 +32,7 @@ TRAIN_ARGS = ["--data", "data_{task}.pt", "--epochs", "1", "--threads", "1", "--
 
 def _python_env() -> dict:
     """The job's environment, finding this Python (and its PyTorch) first, as `module load pytorch` would."""
-    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
+    env = {"PATH": f"{Path(sys.executable).parent}:{HOST_PATH}"}
     for name in ("LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME"):     # what a module may have set
         if os.environ.get(name):
             env[name] = os.environ[name]

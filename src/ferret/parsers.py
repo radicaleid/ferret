@@ -21,7 +21,7 @@ Two tables make this extendable without editing the functions that use them:
   SCHEDULERS  which record folder holds which scheduler's view, and the reader for it
   QUOTA_TOOLS how to recognise and read a file-system quota report (Lustre's `lfs quota` today)
 
-Part of Ferret's library API (see "Library use" in the README); __all__ is the contract. Names
+Part of Ferret's library API (see "Library use" in docs/reference.md); __all__ is the contract. Names
 starting with "_" may change at any time.
 """
 from __future__ import annotations

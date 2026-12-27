@@ -21,6 +21,13 @@ def by_name(rows):
     return {r.what: r for r in rows}
 
 
+@pytest.fixture(autouse=True)
+def _fake_remote_errors(monkeypatch):
+    """FakeIRI raises RuntimeError with .status; count it as GlobusIRI's RemoteError even when the
+    real globusiri is installed (its RemoteError is a different class)."""
+    monkeypatch.setattr(gpaths, "_remote_error_types", lambda: (RuntimeError, OSError))
+
+
 class FakeIRI:
     """GlobusIRI API double: fs_stat/fs_ls/fs_mkdir on a set of existing remote dirs."""
     def __init__(self, existing, stat_501=False):
