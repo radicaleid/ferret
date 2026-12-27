@@ -15,6 +15,7 @@ Repository = "https://github.com/radicaleid/ferret"
 
 [project.optional-dependencies]
 iri = ["globusiri"]            # submission, monitoring, tokens (everything that talks to a facility)
+mysql = ["globusiri[mysql]"]   # GlobusIRI's run index on MySQL/MariaDB (its database.url), not SQLite
 test = ["pytest>=7"]           # for pip users; uv users get pytest from the dev group below
 
 [dependency-groups]

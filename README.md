@@ -37,6 +37,7 @@ Python 3.10 or newer. With [uv](https://docs.astral.sh/uv/):
 ```bash
 git clone https://github.com/radicaleid/ferret.git && cd ferret
 uv sync --extra iri          # .venv with Ferret, GlobusIRI and pytest
+                             # (add --extra mysql for GlobusIRI's run index on MySQL: reference, "Install")
 source setup.sh              # FERRET_HOME, results and bundle folders, .venv/bin on PATH
 ferret --version
 ```

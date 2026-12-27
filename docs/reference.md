@@ -28,6 +28,19 @@ uv picks a Python 3.10+ it finds, or downloads one if the system's is older (`uv
 does it explicitly; `uv sync --python 3.12` chooses it). `uv run CMD` runs CMD in `.venv` without
 activating it; after `source setup.sh` plain `ferret` works too. To update: `git pull && uv sync --extra iri`.
 
+**GlobusIRI's run index on MySQL/MariaDB.** GlobusIRI keeps its run index in SQLite under its work
+folder by default; SQLite's WAL mode doesn't work on a network filesystem (AFS, EOS, NFS). To use a
+MySQL or MariaDB server instead (GlobusIRI's `database.url` in its `sites.yaml`, see its
+`docs/configuration.md`), install the driver with the `mysql` extra, and keep it in the update command:
+
+```bash
+uv sync --extra iri --extra mysql     # PyMySQL, from GlobusIRI's own mysql extra
+```
+
+`uv sync` makes `.venv` match exactly the extras it is given: a later `uv sync --extra iri` alone
+removes PyMySQL again, as it removes anything added with `uv pip install`. With pip: the `[mysql]`
+line below.
+
 From another uv project (HPC_benchmark, ...):
 
 ```bash
@@ -43,6 +56,7 @@ python3 -m venv .venv                        # the same .venv/ that setup.sh put
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install "globusiri @ git+https://github.com/wguanicedew/GlobusIRI"   # not on PyPI
+#   or, for its run index on MySQL/MariaDB: pip install "globusiri[mysql] @ git+https://github.com/wguanicedew/GlobusIRI"
 pip install -e ".[iri,test]"                 # Ferret (editable), GlobusIRI already there, pytest
 source setup.sh
 ferret --version && pytest -q
