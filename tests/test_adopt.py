@@ -267,7 +267,8 @@ def test_the_interpreter(tmp_path):
     tmp_path = base / "2"
     tmp_path.mkdir()
     wf = workflow(tmp_path)
-    (wf / "train.py").write_text("import sys\nprint('started with', sys.orig_argv[:2])\n")
+    (wf / "train.py").write_text(   # /proc, not sys.orig_argv (3.10+): the job's python3 is the system's (3.9 on EL9)
+        "print('started with', open('/proc/self/cmdline').read().split(chr(0))[:2])\n")
     jobs, _ = adopt.plan(wf / "train.py", [], PM, presets=["none"], container=adopt.Container("", interpreter="python3 -u"))
     assert jobs[0].request.env["FERRET_INTERPRETER"] == "python3 -u"
     assert "  starts  : python3 -u (--interpreter)" in adopt.describe(jobs[0])
