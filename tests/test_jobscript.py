@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 import yaml
-from helpers import run_command, test_site
+from helpers import HOST_PATH, run_command, test_site
 
 from ferret import adopt, configs, discovery, exitcodes, site
 from ferret.adopt import batch
@@ -45,7 +45,7 @@ def _labelled_run(tmp_path, name, fake_bin=None):
     jobs, _ = adopt.plan(payload, [], PM, presets=["none"])
     assert "ferret_label.pl" in jobs[0].job["inputs"]
     b = adopt.write(jobs[0], tmp_path / f"b-{name}")
-    path = (f"{fake_bin}:" if fake_bin else "") + "/usr/bin:/bin"
+    path = (f"{fake_bin}:" if fake_bin else "") + HOST_PATH
     res, _ = run_command(yaml.safe_load((b / "globusiri_job.yaml").read_text()), tmp_path,
                          {"PATH": path, "HOME": str(tmp_path), "SLURM_PROCID": "2"}, name=f"run-{name}")
     return res
@@ -84,7 +84,7 @@ def test_run_dir_comes_from_the_job_script_not_pwd(tmp_path):
     elsewhere = tmp_path / "home"
     elsewhere.mkdir()
     res = subprocess.run(["bash", str(script)], cwd=elsewhere, capture_output=True, text=True, timeout=60,
-                         env={"PATH": "/usr/bin:/bin", "HOME": str(elsewhere), "PWD": "/lcrc/not/here"})
+                         env={"PATH": HOST_PATH, "HOME": str(elsewhere), "PWD": "/lcrc/not/here"})
     assert res.returncode == 0, res.stderr
     assert f"payload ran in {run_dir}" in res.stdout
 
@@ -99,7 +99,7 @@ def test_output_lines_get_time_and_task_label_like_the_pilot_wrapper(tmp_path):
         jobs, _ = adopt.plan(payload, [], PM, presets=["none"], label=label)
         b = adopt.write(jobs[0], tmp_path / f"b{label}")
         res, _ = run_command(yaml.safe_load((b / "globusiri_job.yaml").read_text()), tmp_path,
-                             {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SLURM_PROCID": "5"}, name=f"run{label}")
+                             {"PATH": HOST_PATH, "HOME": str(tmp_path), "SLURM_PROCID": "5"}, name=f"run{label}")
         # task 5 is not task 0: its code goes to done.txt and its copy ends with 0 (job format 22)
         assert res.returncode == 0 and "node 0: exit code 4" in res.stderr
         if label:
@@ -178,7 +178,7 @@ def test_the_job_format(tmp_path, monkeypatch):
     b = adopt.write(jobs[0], tmp_path / "b")
     assert f"adopted by ferret {build_id()}" in (b / "globusiri_job.yaml").read_text()
     res, run_dir = run_command(yaml.safe_load((b / "globusiri_job.yaml").read_text()), tmp_path,
-                               {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SLURM_PROCID": "0"})
+                               {"PATH": HOST_PATH, "HOME": str(tmp_path), "SLURM_PROCID": "0"})
     assert res.returncode == 0, res.stderr
     first = res.stderr.splitlines()[0]
     assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} \[ferret task 0\] job written by ferret "

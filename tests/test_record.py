@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 from helpers import (
     FAKE_SLURM,
+    HOST_PATH,
     ended_run,
     record_entries,
     run_command,
@@ -56,7 +57,7 @@ def test_the_record_and_the_exit_code(tmp_path):
     a = jobs[0]
     assert record.SCRIPT in a.job["inputs"] and record.ARCHIVE in a.job["staging"]["https_stageout"]["files"]
     b = adopt.write(a, tmp_path / "bundle")
-    env = {"PATH": f"{FAKE_SLURM}:/usr/bin:/bin", "SLURM_PROCID": "0", "SLURM_LOCALID": "0",
+    env = {"PATH": f"{FAKE_SLURM}:{HOST_PATH}", "SLURM_PROCID": "0", "SLURM_LOCALID": "0",
            "SLURM_JOB_ID": "61912345", "SLURM_JOB_NODELIST": "nid004123", "HOME": str(tmp_path)}
     res, run_dir = run_command(yaml.safe_load((b / "globusiri_job.yaml").read_text()), tmp_path, env)
     assert res.returncode == 3 and "payload ran" in res.stdout              # the job's own exit code
@@ -78,7 +79,7 @@ def test_the_record_and_the_exit_code(tmp_path):
     b = adopt.write(jobs[0], tmp_path / "b")
     job = yaml.safe_load((b / "globusiri_job.yaml").read_text())
     (b / record.SCRIPT).write_text("exit 99\n")                              # broken collectors
-    res, _ = run_command(job, tmp_path, {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+    res, _ = run_command(job, tmp_path, {"PATH": HOST_PATH, "HOME": str(tmp_path)})
     assert res.returncode == 0 and "fine" in res.stdout
 
 

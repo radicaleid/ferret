@@ -4,12 +4,21 @@ mode: where the work areas go and that they go away, the alien cache check, one 
 its retries, the sweep of a killed job's areas on a shared root, --site-set and upkeep --cache.
 Plan: claude/cvmfs-cache-modes-plan.md (project docs)."""
 import copy
-import shutil
 import os
+import shutil
 import time
 
 import pytest
-from helpers import IMAGE, crux_site, fake_cvmfsexec, run_job, tar_names, test_site, workflow
+from helpers import (
+    HOST_PATH,
+    IMAGE,
+    crux_site,
+    fake_cvmfsexec,
+    run_job,
+    tar_names,
+    test_site,
+    workflow,
+)
 
 from ferret import adopt, cvmfs_alien
 from ferret import cvmfs_config as C
@@ -327,7 +336,7 @@ def test_a_shared_root_is_swept_of_ended_jobs_areas(tmp_path):
     qstat = tmp_path / "fakebin" / "qstat"                                     # 1234 (this job) and 777 are known
     qstat.write_text('#!/bin/bash\ncase "$1" in 1234|777) exit 0 ;; *) echo "Unknown Job Id $1" >&2; exit 1 ;; esac\n')
     qstat.chmod(0o755)
-    res, _ = _run(tmp_path, site, env={"PATH": f"{tmp_path / 'fakebin'}:/usr/bin:/bin"})
+    res, _ = _run(tmp_path, site, env={"PATH": f"{tmp_path / 'fakebin'}:{HOST_PATH}"})
     assert res.returncode == 0, res.stderr
     assert not (root / "555").exists() and (root / "777").exists() and (root / "888").exists()
     assert f"cvmfs: removed the work areas of ended job 555 in {root}" in res.stderr
@@ -350,7 +359,10 @@ def test_site_set_changes_a_setting_for_one_command(tmp_path, capsys):
     assert cli.main(["--site", "crux", "--site-set", "cvmfs.cache.mode=task", "adopt", "show",
                      "--site-set", "cvmfs.cache.quota_mb=6000", str(wf / "plain.sh")]) == 0
     assert "site settings for this command: cvmfs.cache.mode=task, cvmfs.cache.quota_mb=6000" in capsys.readouterr().err
-    from ferret.cli.parser import build_parser, merge_after                      # nested commands take it too
+    from ferret.cli.parser import (  # nested commands take it too
+        build_parser,
+        merge_after,
+    )
     args = merge_after(build_parser().parse_args(["--site-set", "a.b=1", "cvmfs", "alien", "check",
                                                   "--site-set", "c.d=2"]))
     assert args.site_set == ["a.b=1", "c.d=2"]

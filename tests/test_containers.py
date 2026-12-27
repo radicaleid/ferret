@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers import (
+    HOST_PATH,
     IMAGE,
     crux_site,
     record_entries,
@@ -48,7 +49,7 @@ def _alrb_site(tmp_path):
         "alias setupATLAS=fake_setupatlas\n"
         "fake_setupatlas() {\n"
         f'    echo "args: $*" >> {log}; echo "TMPDIR=$TMPDIR" >> {log}\n'
-        '    env -i PATH=/usr/bin:/bin bash -c "$ALRB_CONT_RUNPAYLOAD"\n'
+        f'    env -i PATH={HOST_PATH} bash -c "$ALRB_CONT_RUNPAYLOAD"\n'
         "    return 0      # what the container itself returns; the script's code comes from Ferret's rc file\n"
         "}\n")
     site["software"].update(cvmfs_probe=str(tmp_path / "cvmfs"))
@@ -402,7 +403,9 @@ def test_the_cvmfs_check_names_each_repositorys_server_and_proxy_and_what_it_cos
 
 def _serve_manifests(root, repos):
     """A local HTTP server answering /cvmfs/<repo>/.cvmfspublished for `repos` (404 for others)."""
-    import functools, http.server, threading
+    import functools
+    import http.server
+    import threading
     for repo in repos:
         (root / "cvmfs" / repo).mkdir(parents=True)
         (root / "cvmfs" / repo / ".cvmfspublished").write_text("manifest\n")

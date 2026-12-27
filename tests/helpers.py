@@ -1,11 +1,49 @@
 """Helpers the test modules share: site profiles as a run sees them, a job run as the facility
 runs it, a submit script's folder, archives, stand-ins for backends and cvmfsexec, ended runs."""
+import atexit
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import yaml
+
+
+# ---------------------------------------------------------------- a PATH sealed off from the host
+
+# Commands a job under test must never find on the machine running the tests: a test that wants one
+# puts its own stand-in first (FAKE_SLURM, the apptainer stand-ins below). On lxplus apptainer is in
+# /usr/bin, and on a facility's login node the scheduler's commands are, so with a plain
+# PATH=/usr/bin:/bin the jobs found the host's own tools there instead of the stand-ins.
+HOST_TOOLS_HIDDEN = frozenset({
+    "apptainer", "singularity", "run-singularity",                             # container runtimes
+    "sbatch", "srun", "salloc", "squeue", "sacct", "scontrol", "scancel",     # Slurm
+    "qsub", "qstat", "qdel", "qalter", "pbsnodes",                            # PBS
+    "mpiexec", "mpirun", "aprun",                                             # launchers
+})
+
+
+def _sealed_host_path() -> str:
+    """A folder of links to every command in /usr/bin and /bin except HOST_TOOLS_HIDDEN, made once
+    per test run (removed at exit): use HOST_PATH where a job needs the system's ordinary tools."""
+    folder = Path(tempfile.mkdtemp(prefix="ferret-test-host-path-"))
+    atexit.register(shutil.rmtree, folder, True)
+    for system_dir in ("/usr/bin", "/bin"):
+        try:
+            entries = list(os.scandir(system_dir))
+        except OSError:
+            continue
+        for entry in entries:
+            link = folder / entry.name
+            if entry.name in HOST_TOOLS_HIDDEN or link.exists() or link.is_symlink():
+                continue                                   # hidden, or already linked (merged /usr)
+            os.symlink(entry.path, link)
+    return str(folder)
+
+
+HOST_PATH = _sealed_host_path()
 
 FIXTURES = Path(__file__).with_name("fixtures")
 # The tests' GlobusIRI sites.yaml: the settings Ferret takes only from GlobusIRI (site.SHARED_KEYS).
@@ -158,7 +196,7 @@ def run_job(bundle: Path, tmp: Path, rank: int, extra_env=None) -> subprocess.Co
         shutil.copy(path, run_dir / name)
     script = run_dir / ".globusiri_job.sh"
     script.write_text(f"#!/bin/bash\nset -euo pipefail\ncd {run_dir}\n" + job["template_vars"]["command"])
-    env = {"PATH": "/usr/bin:/bin", "SLURM_PROCID": str(rank), **(extra_env or {})}
+    env = {"PATH": HOST_PATH, "SLURM_PROCID": str(rank), **(extra_env or {})}
     return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
 
 
@@ -179,7 +217,7 @@ def run_nodes(tmp_path, job, nodes, timeout=60, **env):
     out = {}
     for node in [*range(1, nodes), 0]:
         out[node] = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=timeout,
-                                   env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SLURM_PROCID": str(node),
+                                   env={"PATH": HOST_PATH, "HOME": str(tmp_path), "SLURM_PROCID": str(node),
                                         "SLURM_NODEID": str(node), "SLURM_NTASKS": str(nodes), **env})
     return out
 
@@ -220,7 +258,7 @@ def run_job_env(bundle, tmp, env):
         shutil.copy(path, run_dir / name)
     script = run_dir / ".globusiri_job.sh"
     script.write_text(f"#!/bin/bash\nset -euo pipefail\ncd {run_dir}\n" + job["template_vars"]["command"])
-    return subprocess.run(["bash", str(script)], env={"PATH": "/usr/bin:/bin", **env},
+    return subprocess.run(["bash", str(script)], env={"PATH": HOST_PATH, **env},
                           capture_output=True, text=True, timeout=30)
 
 

@@ -9,7 +9,15 @@ from pathlib import Path
 
 import pytest
 import yaml
-from helpers import record_entries, run_job, run_job_env, run_nodes, test_site, workflow
+from helpers import (
+    HOST_PATH,
+    record_entries,
+    run_job,
+    run_job_env,
+    run_nodes,
+    test_site,
+    workflow,
+)
 
 from ferret import adopt, record
 from ferret.jobscript import TASK_LABEL_RE
@@ -225,7 +233,7 @@ def test_task_stamping(tmp_path):
     from ferret.jobscript import log_lines
     script = "\n".join(log_lines(label=True)) + "\nprintf '2| from two\\nplain\\n' | FERRET_LABEL_HOW=bash ferret_label\n"
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                         env={"PATH": "/usr/bin:/bin", "FERRET_LABEL_RANK_RE": TASK_LABEL_RE}).stdout
+                         env={"PATH": HOST_PATH, "FERRET_LABEL_RANK_RE": TASK_LABEL_RE}).stdout
     assert "[task 2] from two" in out and "[task 0] plain" in out
     # ---- the task label pattern reads a starter line
     import re
@@ -452,7 +460,7 @@ def test_walltime_signals(tmp_path):
     # a launcher that ends normally though node 1 never reported (still stuck, say): task 0 would wait
     (tools / "mpiexec").write_text('#!/bin/bash\ntrap true TERM\nshift 4\nPALS_RANKID=0 "$@"\nexit 0\n')
     (tools / "mpiexec").chmod(0o755)
-    p = subprocess.Popen(["bash", str(js)], env={"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp_path)},
+    p = subprocess.Popen(["bash", str(js)], env={"PATH": f"{tools}:{HOST_PATH}", "HOME": str(tmp_path)},
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
     for _ in range(200):
         if (run_dir / "ready").exists():
