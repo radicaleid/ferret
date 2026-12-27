@@ -147,13 +147,8 @@ def _cron_dry_run(args) -> int:
     """auth cron install|remove|run --dry-run: the files and crontab change, or the command, without doing it."""
     from .. import token_cron
     report = dryrun.Report(f"auth cron {args.cron_cmd}")
-    try:
-        current = token_cron.read_crontab() if args.cron_cmd in ("remove", "install") else ""
-    except token_cron.CronError as exc:              # e.g. no crontab command on this host
-        if args.cron_cmd == "remove" or not getattr(args, "no_schedule", False):
-            report.fail(str(exc))
-        current = ""
     if args.cron_cmd == "remove":
+        current = _read_crontab_for(report)
         report.add("crontab", "would remove the ferret block (files kept)" if token_cron.installed_block(current)
                    else "no ferret block on this node: nothing to remove")
         return report.print()
@@ -167,13 +162,24 @@ def _cron_dry_run(args) -> int:
                                                                  else ": kept, it exists (--force rewrites it)")])
     if args.no_schedule:
         report.add("schedule", "none (--no-schedule)")
-    elif setup.scheduler == "acron":
+    elif setup.scheduler == "acron":              # as install(): the crontab is never read or written
         report.add("would write", f"{setup.dir / 'acrontab.txt'} (lines to add with `acrontab -e`)")
     else:
+        current = _read_crontab_for(report)
         verb = "replace" if token_cron.installed_block(current) else "add"
         report.add("crontab", f"would {verb} the ferret block on {setup.host}:")
         report.add("", token_cron.block(setup).rstrip("\n").splitlines())
     return report.print()
+
+
+def _read_crontab_for(report) -> str:
+    """This node's crontab for a dry run; a crontab that cannot be read fails the report."""
+    from .. import token_cron
+    try:
+        return token_cron.read_crontab()
+    except token_cron.CronError as exc:              # e.g. no crontab command on this host
+        report.fail(str(exc))
+        return ""
 
 
 def add_parsers(sub) -> None:

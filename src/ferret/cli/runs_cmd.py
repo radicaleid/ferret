@@ -336,11 +336,17 @@ def _cancel_dry_run(args, going: list[str]) -> int:
     fetch = _fetch_after_cancel(args)
     for r in going:
         state = run_state(r)
-        job_id = ((state.get("steps") or {}).get("submit") or {}).get("job_id")
         then = _after_cancel_text(fetch, _job_started(state))
-        report.add(r, f"would cancel job {job_id or '(not submitted yet)'} "
-                      f"({state.get('plugin_status') or state.get('status')}); {then}")
+        report.add(r, _cancel_dry_line(state, then))
     return report.print()
+
+
+def _cancel_dry_line(state: dict, then: str) -> str:
+    """One run's line in `cancel --dry-run`: its job and its state as saved on this machine (a dry run
+    asks the facility nothing, so a job that ended since the last status pass still reads as going)."""
+    job_id = ((state.get("steps") or {}).get("submit") or {}).get("job_id")
+    return (f"would cancel job {job_id or '(not submitted yet)'} "
+            f"({state.get('plugin_status') or state.get('status') or '?'}, saved state); {then}")
 
 
 def _after_cancel_text(fetch: bool, started: bool) -> str:

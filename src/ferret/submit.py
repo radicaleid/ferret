@@ -181,7 +181,7 @@ def check_submission(bundle: str | Path, scratch: Path, *, run_id: str | None = 
 
     Inputs: as submit(); `scratch` is a folder for files the check must render (the --record job
     file); the caller removes it. Returns the backend's dry-run answer (rendered job script, job
-    spec, token and path checks) plus run_id, job_file, bundle, inputs, stageout and max_attempts.
+    spec, token and path checks) plus run_id, job_file, bundle, inputs, stageout, max_attempts and requested (the job file's resources).
     Side effects: none outside `scratch`; nothing is contacted that would change state.
     Raises NotSupported when the backend cannot check a submission, StaleJobError as submit()."""
     import yaml
@@ -198,7 +198,8 @@ def check_submission(bundle: str | Path, scratch: Path, *, run_id: str | None = 
     out.update(run_id=run_id, job_file=str(job_path), bundle=str(Path(bundle).expanduser().resolve()),
                inputs=sorted((spec.get("inputs") or {}).keys()), stageout=list(stageout),
                command=(spec.get("template_vars") or {}).get("command"),
-               max_attempts=max_attempts_for(job_path, max_attempts), sets=list(sets or []))
+               max_attempts=max_attempts_for(job_path, max_attempts), sets=list(sets or []),
+               requested=dict(spec.get("resources") or {}))
     return out
 
 

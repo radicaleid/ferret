@@ -111,7 +111,7 @@ def add_submission(report: Report, res: dict, scratch: Path | None = None) -> No
     report.add("project", attributes.get("account") or "(none set: the job would rely on the facility's default)")
     report.add("queue", attributes.get("queue_name") or "(the facility's default)")
     report.add("walltime", _duration_text(attributes.get("duration")))
-    report.add("resources", _resources_text(resources))
+    report.add("resources", _resources_text(resources, res.get("requested") or {}))
     if attributes.get("custom_attributes"):
         report.add("scheduler extras", ", ".join(f"{k}={v}" for k, v in attributes["custom_attributes"].items()))
     report.add("remote run dir", spec.get("directory") or "?")
@@ -161,11 +161,19 @@ def _duration_text(seconds) -> str:
     return span_hms(float(seconds))
 
 
-def _resources_text(resources: dict) -> str:
-    if not resources:
+def _resources_text(resources: dict, requested: dict | None = None) -> str:
+    """The job spec's resources in words. A count the facility's IRI does not take (GlobusIRI leaves it
+    out of the job spec, e.g. ALCF's tasks per node) comes from the job file's own resources instead,
+    and one known in neither place is left out rather than shown as "?"."""
+    requested = requested or {}
+    if not resources and not requested:
         return "(defaults)"
-    nodes, per_node = resources.get("node_count", "?"), resources.get("processes_per_node", "?")
-    text = f"{nodes} node(s) x {per_node} task(s), {resources.get('cpu_cores_per_process', '?')} core(s) per task"
+    nodes = resources.get("node_count", requested.get("n_node", "?"))
+    per_node = resources.get("processes_per_node", requested.get("n_process_per_node"))
+    text = f"{nodes} node(s)" + (f" x {per_node} task(s)" if per_node is not None else "")
+    cores = resources.get("cpu_cores_per_process")
+    if cores is not None:
+        text += f", {cores} core(s) per task"
     if resources.get("exclusive_node_use"):
         text += ", whole nodes"
     if resources.get("memory"):
@@ -199,7 +207,8 @@ def _ferret_job_lines(lines: list[str]) -> list[str]:
         elif line.startswith('ferret_log "start: '):
             started = line[len('ferret_log "start: '):].rstrip('"')
             keep.append("runs: " + started.replace('\\"', '"').replace("\\$", "$"))
-    return keep or lines[:COMMAND_LINES_SHOWN]
+    header = [line for line in lines if line.startswith("# ferret ")]   # e.g. "# ferret cvmfs alien check: DIR"
+    return keep or header or lines[:COMMAND_LINES_SHOWN]
 
 
 @contextlib.contextmanager

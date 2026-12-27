@@ -200,3 +200,23 @@ def test_setup_sh_dry_run_is_an_environment_variable(tmp_path):
     dry = subprocess.run(["bash", str(caller)], capture_output=True, text=True,
                          env={**env, "FERRET_SETUP_DRY_RUN": "1"})
     assert "FERRET_HOME=\n" in dry.stdout and "would export FERRET_HOME=" in dry.stdout
+
+
+def test_resources_the_facility_does_not_take_come_from_the_job_file():
+    """ALCF's IRI takes no tasks per node, so GlobusIRI leaves them out of the job spec."""
+    assert dryrun._resources_text({"node_count": 1, "exclusive_node_use": True},
+                                  {"n_node": 1, "n_process_per_node": 4}) == "1 node(s) x 4 task(s), whole nodes"
+    assert dryrun._resources_text({"node_count": 2}, {}) == "2 node(s)"
+    assert dryrun._resources_text({}, {}) == "(defaults)"
+
+
+def test_a_ferret_job_without_exports_is_shown_by_its_own_header():
+    command = "\n".join(["# ferret-job-format: 40 (written by ferret)", "# ferret cvmfs alien check: /lus/x/cache",
+                         "set +eu", "ferret_log() { echo; }"])
+    assert dryrun._command_lines(command) == ["# ferret cvmfs alien check: /lus/x/cache"]
+
+
+def test_cancel_dry_run_says_the_state_is_the_saved_one():
+    from ferret.cli.runs_cmd import _cancel_dry_line
+    line = _cancel_dry_line({"status": "active", "steps": {"submit": {"job_id": "399875.crux"}}}, "then fetch")
+    assert line == "would cancel job 399875.crux (active, saved state); then fetch"
