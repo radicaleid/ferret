@@ -309,3 +309,35 @@ def test_scratch_keep(tmp_path):
         O.resolve(["scratch.keep=sometimes"])
 
 
+
+
+def test_a_plain_scripts_own_double_dash_is_an_argument_on_pbs(tmp_path):
+    """Seen 2026-12-28 on Crux: a plain script given `-- ... -- SCRIPT 8 8` (a wrapper with its own
+    `--`) was taken for `qsub -- COMMAND`: no batch script, so no #PBS walltime ("no time limit"
+    warning) and the note "submitted through None". The words after the script are its arguments."""
+    from ferret.adopt.options import pbs_runs_command
+    wf = workflow(tmp_path)
+    (wf / "wrap.sh").write_text("#!/bin/bash\necho \"$@\"\n")
+    args = ["--setup", "asetup Athena,25.0.82", "--", "FullSim.sh", "8", "8"]
+    jobs, _ = adopt.plan(wf / "wrap.sh", args, CRUX, presets=["none"], sets=["resources.walltime=30m"])
+    req = jobs[0].request
+    # the site's batch script runs the plain script with every word after it
+    assert req.wrap is None and req.script_name == "ferret_crux.qsub"
+    assert req.args == [str(wf / "wrap.sh"), *args]
+    assert not any("no time limit" in w for w in req.warnings), req.warnings
+    assert not any("submitted through None" in n for n in req.notes), req.notes
+    # qsub's own `--` still means a command, never a `--` after the script name
+    assert pbs_runs_command(["-l", "select=1", "--", "hostname"])
+    assert not pbs_runs_command(["job.sh", "--", "x"]) and not pbs_runs_command(["job.sh"])
+
+
+def test_set_walltime_silences_the_no_time_limit_warning(tmp_path):
+    """--set resources.walltime gives the time limit even when the submission has none."""
+    wf = workflow(tmp_path)
+    (wf / "sub.sh").write_text("#!/bin/bash\nqsub -l select=1 -- /bin/hostname\n")
+    plain, _ = adopt.plan(wf / "sub.sh", [], CRUX, presets=["none"], mode="capture")
+    given, _ = adopt.plan(wf / "sub.sh", [], CRUX, presets=["none"], mode="capture",
+                          sets=["resources.walltime=45m"])
+    assert any("no time limit" in w for w in plain[0].request.warnings)
+    assert not any("no time limit" in w for w in given[0].request.warnings)
+    assert given[0].job["resources"]["duration"] == "45m"

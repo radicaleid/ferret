@@ -23,12 +23,14 @@ from pathlib import Path
 from .capture import Call
 from ..timeutil import parse_duration
 from .options import (directive_tokens, first_int, parse_pbs, parse_slurm, parse_var_list, pbs_minutes,
-                      pbs_select, slurm_minutes)
+                      pbs_runs_command, pbs_select, slurm_minutes)
 
 RUN_DIR_VAR = "FERRET_RUN_DIR"             # the GlobusIRI run directory, inside the job
 _RUN_DIR_TOKEN = "\x00RUN_DIR\x00"           # marks it in mapped strings until they are quoted
 BUNDLE = "@bundle/"                          # inputs written into the bundle when it is rendered
 SRUN_STANDIN = "ferret_srun_standin.sh"
+# warned when neither the submission nor --set gives a walltime (adopt.plan drops it after --set)
+NO_TIME_LIMIT = "no time limit in the submission; using 30 min (set --set resources.walltime=...)"
 STDIN_SCRIPT = "ferret_stdin_job.sh"
 # resource keys the submission decides; the site profile adds the others (e.g. constraint: cpu)
 LAYOUT_KEYS = ("project", "queue", "n_node", "n_process_per_node", "n_core_per_node", "duration")
@@ -162,7 +164,7 @@ def slurm_export(spec: str, captured: dict[str, str], req: Request) -> dict[str,
 def pbs_request(call: Call) -> Request:
     cli, rest = parse_pbs(call.argv)
     req = Request("pbs", submit_dir=call.cwd)
-    if "--" in call.argv:
+    if not call.batch and pbs_runs_command(call.argv):    # qsub -- COMMAND (a plain script's own -- is an argument)
         req.wrap, text = shlex.join(rest), ""
     else:
         req.script_name, req.script_path, text, req.args = _script(call, rest)
@@ -472,7 +474,7 @@ def resources(req: Request, site: dict) -> dict:
     batch = site.get("batch") or {}
     extras = dict(batch.get("resources") or {})
     if not req.minutes:
-        req.warnings.append("no time limit in the submission; using 30 min (set --set resources.walltime=...)")
+        req.warnings.append(NO_TIME_LIMIT)
     if not req.queue and site.get("default_queue"):
         req.notes.append(f"no queue/QOS in the submission; using the site default {site['default_queue']}")
     res = {"project": req.account or batch.get("account"),

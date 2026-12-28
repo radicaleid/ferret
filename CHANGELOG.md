@@ -5,6 +5,10 @@
 ### Added
 - **The watch says what to do about a failed upload or download** (a `next:` line under the run). Once GlobusIRI has no automatic retries left (`final_download_failed`, `final_upload_failed`): `ferret retry RUN`, then `ferret status RUN --watch`. In `ferret status --all --watch` (GlobusIRI's daemon), while a transfer waits for its next automatic retry: when it is due (`automatic retry 2/3 due 02:39 UTC`) and that `ferret status RUN` retries it now. A watch of named runs retries at every pass, so it says nothing while retrying. The GlobusIRI view carries the timing as `transfer_retry` (`done`, `max`, `due_at`).
 
+### Fixed
+- **PBS sites (Crux): a plain script whose own arguments contain `--` was taken for `qsub -- COMMAND`.** The site's batch script was skipped, so the job lost its `#PBS` walltime (a "no time limit" warning that needed `--yes`) and the summary said "submitted through None". Only a `--` that ends qsub's own options means a command now (`options.pbs_runs_command`), and never for a plain script. Seen with `examples/atlas/nested_alrb.sh -- ... -- FullSim_ttbar_mt_SPOT.sh 8 8`.
+- `--set resources.walltime=...` no longer leaves the "no time limit in the submission" warning behind when the submission itself has no walltime.
+
 ## Unreleased: cleanup and Globus Compute preparation (branch chore/cleanup-and-globus-compute-prep)
 
 Job format 41: bundles rendered before it are refused until rendered again (`ferret adopt render`), as for every format change.

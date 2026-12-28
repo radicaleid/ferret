@@ -159,6 +159,14 @@ def parse_pbs(tokens: list[str]) -> tuple[dict, list[str]]:
     return opts, tokens[i:]
 
 
+def pbs_runs_command(tokens: list[str]) -> bool:
+    """True when qsub's options end with `--` (`qsub [options] -- COMMAND ARGS`: no batch script).
+    A `--` after the script name is one of the script's own arguments, not qsub's."""
+    rest = parse_pbs(tokens)[1]
+    used = len(tokens) - len(rest)
+    return used > 0 and tokens[used - 1] == "--"
+
+
 def split_pbs_list(value: str) -> list[str]:
     """'select=2:system=crux,walltime=01:00:00' -> ['select=2:system=crux', 'walltime=01:00:00']
     (commas split items, but not inside a select chunk's values)."""
