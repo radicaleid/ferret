@@ -105,7 +105,8 @@ def _watch(args, backend, runs, single, every_active, site_of, keep):
                                          queue_of=queue_of, queue_limits=queue_limits,
                                          running_every_s=int(args.running_every * 60),
                                          facility_of=facility_checker(args),
-                                         facility_every_s=int(args.facility_every * 60))
+                                         facility_every_s=int(args.facility_every * 60),
+                                         automatic=every_active)
         final = watch_many(None if every_active else runs, poll_s=args.poll, log=out.say,
                            display=display, keep=keep)
         display.finish()

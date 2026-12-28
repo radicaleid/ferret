@@ -24,10 +24,11 @@ import json
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..runstates import RUN_DONE
+from ..timeutil import parse_iso
 from . import base
 from .base import Backend, BackendError, RunInfo
 # What a Globus Compute layer reuses (client, tokens, staging) lives in globus_common; it is imported
@@ -153,6 +154,25 @@ def repair_index(g, log=print) -> list[str]:
 
 # ============================================================================ a run as Ferret sees it
 
+def transfer_retry(g, res: dict) -> dict:
+    """When GlobusIRI's pass over every active run (its daemon) retries this upload/download_failed
+    run: {done, max, due_at}. done: the automatic retries so far; max: defaults.transfer_retries;
+    due_at: the run's end + defaults.transfer_retry_interval (ISO, UTC). A run named in a monitor
+    call is retried at once instead. Keys GlobusIRI does not give (older version) are left out."""
+    out = {"done": int(res.get("transfer_retries") or 0)}
+    try:
+        cfg = g.config
+        out["max"] = int(cfg.transfer_retries)
+        interval = float(cfg.transfer_retry_interval)
+    except Exception:                          # noqa: BLE001  (no config: older GlobusIRI, a stand-in)
+        return out
+    start = parse_iso(res.get("finished_at") or res.get("updated_at"))
+    if start is None:
+        return out
+    out["due_at"] = (start + timedelta(seconds=interval)).isoformat(timespec="seconds")
+    return out
+
+
 def view(g, run_id: str, res: dict | str | None, rd: str | None = None, tokens: list[dict] | None = None) -> dict:
     """GlobusIRI's state of a run -> Ferret's view (see base): status, job state, downloaded files,
     retries, the IRI job report (saved next to state.json once the job ended), exit code."""
@@ -201,6 +221,8 @@ def view(g, run_id: str, res: dict | str | None, rd: str | None = None, tokens: 
     if res.get("status") in ("upload_failed", "download_failed", "final_upload_failed", "final_download_failed"):
         step = steps.get("upload" if "upload" in res["status"] else "https_stageout") or {}
         out["transfer_error"] = step.get("error") or res.get("last_error") or res.get("message")
+    if res.get("status") in ("upload_failed", "download_failed"):
+        out["transfer_retry"] = transfer_retry(g, res)
     if (res.get("plugin_status") == "failed" or str(res.get("status", "")).startswith("final_")) \
             and out["local_run_dir"] and Path(out["local_run_dir"]).is_dir():
         out["downloaded"] = sorted(p.name for p in Path(out["local_run_dir"]).iterdir()
