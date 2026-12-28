@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **`examples/atlas/nested_alrb.sh`: run a job script in ALRB's container from inside Ferret's** (`setupATLAS -c el9 -r`), plain or pilot style (`--alrb-opt -e --alrb-opt -C`), as a PanDA pilot or a transform's container step does. Variables are written into the inner script (ALRB cleans the environment), and the script's own exit code comes back. SPOT's FullSim job ran this way on Crux and Perlmutter on 2026-12-28 (examples/README.md, "Nested containers").
 - **The watch says what to do about a failed upload or download** (a `next:` line under the run). Once GlobusIRI has no automatic retries left (`final_download_failed`, `final_upload_failed`): `ferret retry RUN`, then `ferret status RUN --watch`. In `ferret status --all --watch` (GlobusIRI's daemon), while a transfer waits for its next automatic retry: when it is due (`automatic retry 2/3 due 02:39 UTC`) and that `ferret status RUN` retries it now. A watch of named runs retries at every pass, so it says nothing while retrying. The GlobusIRI view carries the timing as `transfer_retry` (`done`, `max`, `due_at`).
 
 ### Fixed
