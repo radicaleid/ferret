@@ -32,6 +32,7 @@ from . import batch as site_batch
 from .capture import Call, CaptureError, capture, direct
 from .job import (
     BUNDLE,
+    NO_TIME_LIMIT,
     SRUN_STANDIN,
     AdoptError,
     Container,
@@ -132,6 +133,8 @@ def plan(script: str | Path, args: list[str] | None, site: dict, *, cwd: str | N
         job, req = build(call, site, name, placement, container, stageout, results=results, outputs=outputs,
                          stop=stop, payload_exit=payload_exit)
         apply_sets(job, sets or [])
+        if "duration" in set_resource_keys(sets):    # the walltime came with --set after all
+            req.warnings = [w for w in req.warnings if w != NO_TIME_LIMIT]
         cpus_per_task = RN.apply_cpus_per_task(job["resources"], set_resource_keys(sets))   # -> per node
         # the scheduler account: the job's own (-A, --set resources.project) or GlobusIRI's, never Ferret's
         require_shared(site, "job_defaults.project", "submitting a job (the scheduler account)",
