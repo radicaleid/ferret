@@ -76,6 +76,7 @@ project's own paths"); `ferret --site crux vet` says what is missing.
 | [crux_athena_art_test.sh](atlas/crux_athena_art_test.sh) | Crux | an Athena ART test from the nightly; its transform logs and HITS file in `results.tgz`; full mode, with the Frontier client's debug log (`FRONTIER_LOG_LEVEL=debug`, in `task_0/work/frontier.log`); the test's exit code is recorded, not the job's (`--payload-exit log`) |
 | [perlmutter_fastchain.sh](atlas/perlmutter_fastchain.sh) | Perlmutter | the FastChain test in the ATLAS el9 container (ALRB); two `--setup` lines in order |
 | [perlmutter_pytorch_alrb.sh](atlas/perlmutter_pytorch_alrb.sh) | Perlmutter | PyTorch from an ATLAS nightly in the ATLAS el9 container (ALRB) |
+| [nested_alrb.sh](atlas/nested_alrb.sh) | both | any job script in ALRB's el9 container started from inside Ferret's (`setupATLAS -c el9 -r`), plain or pilot style (`-e -C`), as a PanDA pilot or a transform's container step does; your variables are written into the inner script; the script's own exit code comes back. Example and results: [Nested containers](#nested-containers-nested_alrbsh) |
 
 What to look for:
 
@@ -88,6 +89,52 @@ What to look for:
 - **Walltime**: the debug queues give 30 min unless `--set resources.walltime=...` says otherwise.
   Ferret stops the tasks a few minutes before the end (SIGTERM, then SIGKILL) so the record and
   `results.tgz` are still written and come back; `ferret record` then says `stopped before the walltime`.
+
+## Nested containers (`nested_alrb.sh`)
+
+Ferret runs the wrapper in its own container; the wrapper starts ALRB's container inside it and runs
+your script there. Options before `--` are the wrapper's, then the script and its arguments:
+
+| Option | What |
+|---|---|
+| `--image IMAGE` | ALRB's container (default `el9`) |
+| `--alrb-opt OPT` | one more `setupATLAS` option; `--alrb-opt -e --alrb-opt -C` is pilot style (apptainer `--containall`) |
+| `--mount DIR` | one more folder (`setupATLAS -m`); Ferret's own binds come in anyway |
+| `--setup CMD` | a command run inside before the script, in order (`asetup Athena,25.0.82`); a failing one ends with 98 |
+| `--env NAME` | carry a variable in: ALRB starts the container with a clean environment (`apptainer -e`), so values are written into the inner script. `FERRET_RUN_DIR` and `FERRET_TASK` always are |
+| `--dry-run` | print the inner script and the `setupATLAS` call; start nothing |
+
+The script is a path, or a name in `$FERRET_RUN_DIR` (where `--upload` puts files). The wrapper ends with
+the script's own exit code, read back from a file (2: bad option, 3: no ALRB or no script, 4: the
+container never ran the script).
+
+SPOT's FullSim job, pilot style. `--upload` sends one folder, so put the wrapper next to SPOT's files:
+
+```bash
+mkdir -p ../spot_nested && cp examples/spot/{FullSim_ttbar_mt_SPOT.sh,spot_numa.sh,sitecustomize.py} \
+    examples/atlas/nested_alrb.sh ../spot_nested/
+ferret --site crux adopt submit --dry-run --no-retry --upload ../spot_nested \
+  --set resources.n_node=1 --set resources.n_task_per_node=1 --set resources.walltime=30m \
+  --payload-exit log --payload-exit-file __exitcode \
+  --results-exclude '*.pool.root' --results-exclude '*.db' \
+  ../spot_nested/nested_alrb.sh -- \
+    --alrb-opt -e --alrb-opt -C \
+    --setup 'asetup Athena,25.0.82' \
+    --setup 'export PYTHONPATH=$FERRET_RUN_DIR${PYTHONPATH:+:$PYTHONPATH}' \
+    -- FullSim_ttbar_mt_SPOT.sh 8 8
+```
+
+Drop `--dry-run` to submit. The `PYTHONPATH` line turns on the AMI proxy shim ([spot/README.md](spot/README.md)),
+which ALCF needs; leave it out on Perlmutter (`--site perlmutter`). Leave out the two `--alrb-opt` for the
+plain case. The run ends with `payload: exit 0 (task 0) (log)` (Sim_tf's code from `__exitcode`), and the
+log has `[nested_alrb] inside: AlmaLinux 9.9 ... in /srv`.
+
+Tested 2026-12-28 with Athena 25.0.82 on Crux, pilot style (the harvester `atlas-grid-almalinux9.sif`
+image, `/cvmfs` from cvmfsexec), and on Perlmutter (ALRB's DefaultContainer): both Sim_tf runs succeeded.
+The inner apptainer (1.5.5 from `/cvmfs`, unprivileged) sees `/cvmfs`, the run folder, `/srv` (the
+task's work folder), `https_proxy` and `FRONTIER_SERVER`. On Perlmutter it prints "destination is
+already in the mount point list" warnings: harmless (the outer `APPTAINER_BIND` and ALRB's `-B` list
+the same folders).
 
 ## No container (`plain/`)
 
