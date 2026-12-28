@@ -6,6 +6,10 @@
                  run   running -> finished  exit 0  (14 m)   + where its results landed, or why it
                        failed and a hint (said once when several runs of a site fail the same way)
                identical retry errors of several runs at one site: one line with a count
+                 next: under a run whose upload or download failed, what to run (transfer_next):
+                       `ferret retry RUN` once no automatic retries are left; in a watch of every
+                       active run, when the next automatic retry is due and that `ferret status RUN`
+                       retries it now
     heartbeat  when nothing changed for `heartbeat` passes: one line of counts per site and queue
                (running, queued, submitting; "1/1" against the site profile's per-user limit of a
                queue, and "at the per-user limit" when its queued count reaches it) and how often
@@ -149,6 +153,26 @@ def label(st: dict) -> str:
     return status or "unknown"
 
 
+def transfer_next(run_id: str, st: dict, automatic: bool) -> str | None:
+    """What to do about a run whose upload or download failed, or None when nothing is needed.
+
+    automatic: the watch follows every active run through the backend's own loop (GlobusIRI's
+    daemon). That loop retries a failed transfer only after a wait, and never once the retries are
+    used up; a watch of named runs retries it at every pass, so it needs no hint then."""
+    status = str(st.get("status") or "")
+    if status.startswith("final_") and status.endswith(("upload_failed", "download_failed")):
+        return (f"no automatic retries left: `ferret retry {run_id}` reopens it, "
+                f"then `ferret status {run_id} --watch`")
+    if status not in RUN_RETRYING or not automatic:
+        return None
+    retry = st.get("transfer_retry") or {}
+    count = (f" {retry['done'] + 1}/{retry['max']}"
+             if isinstance(retry.get("done"), int) and isinstance(retry.get("max"), int) else "")
+    due = parse_iso(retry.get("due_at"))
+    when = f"due {due:%H:%M} UTC" if due else "after a wait"
+    return f"automatic retry{count} {when}; `ferret status {run_id}` retries it now"
+
+
 def phase(st: dict) -> str:
     """Where an active run is: running; queued (the scheduler has the job, not started); submitting
     (no scheduler job yet: uploading, submit retries); else its label (retrying, final states)."""
@@ -184,8 +208,9 @@ class WatchDisplay:
     def __init__(self, out: Output, poll_s: int, mode: str, heartbeat: int = 10, detail: bool = False,
                  site_of=None, not_watched: int = 0, running_every_s: int = RUNNING_EVERY_S,
                  queue_of=None, queue_limits=None, facility_of=None, facility_every_s: int = FACILITY_EVERY_S,
-                 contact_after_s: int = CONTACT_AFTER_S):
+                 contact_after_s: int = CONTACT_AFTER_S, automatic: bool = False):
         self.out, self.poll_s, self.mode = out, poll_s, mode
+        self.automatic = automatic                       # every active run, the backend's loop (transfer_next)
         self.running_every_s = running_every_s         # 0: no running-time report
         self.running_since: dict[str, tuple[datetime, bool]] = {}  # run -> (first seen running, seen start)
         self.last_running_report: float | None = None  # set at the first pass
@@ -473,6 +498,10 @@ class WatchDisplay:
                 h = hint_for(key, context_for(st))
                 if h:
                     lines.append(f"{'':12}   hint: {h[0]}" + ("  [the retries will not help]" if h[1] else ""))
+            for run_id, _line in changes.get(site, []):     # last: the command for a failed transfer
+                todo = transfer_next(run_id, self.views.get(run_id) or {}, self.automatic)
+                if todo:
+                    lines.append(f"{'':12}   next: {todo}")
         return lines
 
     # ------------------------------------------------------------------ summaries

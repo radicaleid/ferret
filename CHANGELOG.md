@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **The watch says what to do about a failed upload or download** (a `next:` line under the run). Once GlobusIRI has no automatic retries left (`final_download_failed`, `final_upload_failed`): `ferret retry RUN`, then `ferret status RUN --watch`. In `ferret status --all --watch` (GlobusIRI's daemon), while a transfer waits for its next automatic retry: when it is due (`automatic retry 2/3 due 02:39 UTC`) and that `ferret status RUN` retries it now. A watch of named runs retries at every pass, so it says nothing while retrying. The GlobusIRI view carries the timing as `transfer_retry` (`done`, `max`, `due_at`).
+
 ## Unreleased: cleanup and Globus Compute preparation (branch chore/cleanup-and-globus-compute-prep)
 
 Job format 41: bundles rendered before it are refused until rendered again (`ferret adopt render`), as for every format change.
