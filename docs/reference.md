@@ -476,7 +476,7 @@ The image needs `git`, `curl`, `rpm2cpio` and `cpio`; the script names the first
 ferret auth cron show --alert-email you@anl.gov      # what would be written, changes nothing
 ferret auth cron install --alert-email you@anl.gov   # runner + cron.env (600) in ~/globusiri_cron, crontab block
 ferret auth cron run validate                        # run one task now, as cron would
-ferret auth cron status                              # files, block on this node, last run of each task
+ferret auth cron status                              # 5 numbered parts, each OK or TO DO with the commands that fix it
 ferret auth cron remove                              # remove the block (files stay)
 ```
 

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Stand-in for CERN's acrontab: `-l` prints $FAKE_ACRONTAB; with FAKE_ACRONTAB_FAIL set it fails as
+# acrontab does without a Kerberos ticket. Ferret only ever reads it.
+if [ -n "${FAKE_ACRONTAB_FAIL:-}" ]; then
+    echo "acrontab: no valid Kerberos credentials" >&2
+    exit 1
+fi
+[ "${1:-}" = "-l" ] || { echo "fake acrontab: only -l is supported" >&2; exit 2; }
+cat "${FAKE_ACRONTAB:-/dev/null}" 2>/dev/null
+exit 0

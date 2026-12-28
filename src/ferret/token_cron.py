@@ -271,44 +271,212 @@ def _log_tail(path: Path, n: int = 3) -> list[str]:
         return []
 
 
+# ---------------------------------------------------------------- status: a report anyone can follow
+@dataclass
+class Part:
+    """One numbered part of `ferret auth cron status`: what it checks, OK or not, the facts, and the
+    exact commands that fix it."""
+    title: str
+    ok: bool
+    facts: list = field(default_factory=list)
+    fix: list = field(default_factory=list)
+
+
 def status(s: CronSetup) -> tuple[list[str], bool]:
-    """(report lines, all good)."""
-    out, ok = [], True
-    for path in (s.runner, s.env_file):
-        out.append(f"{'ok  ' if path.exists() else 'MISSING'} {path}")
-        ok &= path.exists()
-    if s.scheduler == "crontab":
-        try:
-            blk = installed_block(read_crontab())
-        except CronError as exc:
-            blk, ok = None, False
-            out.append(f"crontab: {exc}")
-        if blk:
-            node = next((l.split("installed on node ", 1)[1].split(" ")[0] for l in blk.splitlines()
-                         if "installed on node" in l), "?")
-            out.append(f"crontab: ferret block present on {socket.gethostname()} (installed on {node})")
+    """(report lines, all good). Each part says OK or TO DO, and under TO DO the commands to run, in
+    order, so someone who knows nothing about cron, acron or tokens can follow it."""
+    work_dir = installed_work_dir(s) or os.path.expandvars(s.work_dir)
+    logs = Path(work_dir).expanduser() / "logs"
+    schedule = _schedule_part(s)
+    parts = [_files_part(s), schedule, _work_dir_part(s, work_dir),
+             _runs_part(s, logs, scheduled=schedule.ok), _validate_part(logs)]
+    todo = sum(not p.ok for p in parts)
+    head = (f"Token upkeep on {socket.gethostname()} (profile {s.profile}, {s.scheduler}): "
+            + ("everything is in place" if not todo else f"{todo} of {len(parts)} parts need you"))
+    out = [head, ""]
+    for n, part in enumerate(parts, 1):
+        out.append(f"{'OK   ' if part.ok else 'TO DO'}  {n}. {part.title}")
+        out += [f"          {line}" for line in part.facts]
+        if part.fix:
+            out.append("          To fix:")
+            out += [f"            {line}" for line in part.fix]
+        out.append("")
+    out.append("Do the TO DO parts from the top, then run `ferret auth cron status` again." if todo
+               else "Tokens are refreshed and checked on schedule; nothing to do.")
+    return out, not todo
+
+
+def installed_work_dir(s: CronSetup) -> str:
+    """GLOBUSIRI_WORK_DIR as written in the installed cron.env (what the cron really uses), or ''."""
+    try:
+        text = s.env_file.read_text()
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        if line.startswith("GLOBUSIRI_WORK_DIR="):
+            return os.path.expandvars(line.split("=", 1)[1].split("#", 1)[0].strip().strip('"\''))
+    return ""
+
+
+def _files_part(s: CronSetup) -> Part:
+    missing = [p for p in (s.runner, s.env_file) if not p.exists()]
+    facts = [f"{'missing' if p in missing else 'present'}: {p}" for p in (s.runner, s.env_file)]
+    fix = ([f"ferret auth cron install --dry-run    # shows what it writes in {s.dir}",
+            "ferret auth cron install"] if missing else [])
+    return Part("The cron's runner script and settings file", not missing, facts, fix)
+
+
+def _schedule_part(s: CronSetup) -> Part:
+    every = f"every {s.every_hours} h"
+    if s.scheduler == "acron":
+        return _acron_part(s, every)
+    try:
+        blk = installed_block(read_crontab())
+    except CronError as exc:
+        return Part(f"Schedule (crontab, {every})", False, [f"could not read the crontab: {exc}"],
+                    ["log in to the node the cron was installed on, then run this again"])
+    if blk:
+        return Part(f"Schedule (crontab on {socket.gethostname()}, {every})", True,
+                    [f"the Ferret block is in `crontab -l` ({len(s.tasks)} lines)"])
+    return Part(f"Schedule (crontab, {every})", False,
+                [f"`crontab -l` on {socket.gethostname()} has no Ferret block.",
+                 "Crontabs belong to one machine: it may be on the node you installed from."],
+                ["ferret auth cron install    # on the node that should run it; your other cron lines are kept"])
+
+
+def read_acrontab() -> str:
+    """`acrontab -l` (read only). Raises CronError when it cannot be read."""
+    if not shutil.which("acrontab"):
+        raise CronError("the acrontab command is not on this host")
+    r = subprocess.run(["acrontab", "-l"], capture_output=True, text=True, timeout=60, check=False)
+    if r.returncode != 0:
+        raise CronError((r.stderr or r.stdout).strip() or f"acrontab -l exit {r.returncode}")
+    return r.stdout
+
+
+def _acron_part(s: CronSetup, every: str) -> Part:
+    title = f"Schedule (CERN acron, {every})"
+    wanted = schedule_lines(s)
+    paste = s.dir / "acrontab.txt"
+    try:
+        current = read_acrontab()
+    except (CronError, subprocess.TimeoutExpired, OSError) as exc:
+        return Part(title, False, [f"could not read your acrontab: {exc}"],
+                    ["kinit    # acron needs a valid Kerberos ticket; then run this again"])
+    have = [w for w in wanted if _command_of(w) in current]
+    missing = [w for w in wanted if w not in have]
+    if not missing:
+        return Part(title, True, [f"`acrontab -l` has all {len(wanted)} lines that run {s.runner}"])
+    return Part(title, False,
+                [f"`acrontab -l` has {len(have)} of the {len(wanted)} lines the cron needs.",
+                 "acron is CERN's cron: it runs the lines in your acrontab on its own schedule."],
+                ["acrontab -e        # opens your acrontab in an editor",
+                 f"paste these {len(missing)} line(s) at the end, below what is already there, then save:",
+                 *[f"    {line}" for line in missing],
+                 f"(the same lines are in {paste})",
+                 "Never run `acrontab < file`: it replaces everything already in your acrontab."])
+
+
+def _command_of(line: str) -> str:
+    """The command of a schedule line: what follows the 5 time fields (and acron's host)."""
+    fields = line.split()
+    start = 6 if len(fields) > 6 and not fields[5].startswith("/") else 5
+    return " ".join(fields[start:])
+
+
+def _work_dir_part(s: CronSetup, work_dir: str) -> Part:
+    """Where the cron keeps the tokens, against where the shell logs in, and whether tokens are there."""
+    title = "Token folder (GLOBUSIRI_WORK_DIR)"
+    shell = os.environ.get("GLOBUSIRI_WORK_DIR", "")
+    tokens = Path(work_dir).expanduser() / "tokens"
+    found = sorted(tokens.glob("*/*.refresh.*")) if tokens.is_dir() else []
+    have = ("refresh tokens there: " + ", ".join(f"{p.parent.name}/{p.name.split('.')[0]}" for p in found)
+            if found else "no refresh tokens there yet")
+    facts = [f"the cron uses: {work_dir} ({have})"] + ([f"your shell uses: {shell}"] if shell else [])
+    if shell and _same_dir(shell, work_dir) is False:
+        facts.append("They differ: the cron refreshes tokens you never log in to, and your logins are never refreshed.")
+        return Part(title, False, facts, [
+            "pick ONE folder for both:",
+            "  a) keep yours: point the cron at it (your acrontab lines stay the same)",
+            f"       ferret auth cron install --work-dir {shell} --force",
+            "  b) use the cron's: set it in your shell (and in setup scripts), then log in there",
+            f"       export GLOBUSIRI_WORK_DIR={work_dir}",
+            "       globusiri iri login ALCF_CRUX --prompt-login      # once per site and kind",
+            "then run `ferret auth cron status` again"])
+    if not found:
+        return Part(title, False, facts, [
+            "nothing to refresh until you log in; once for each site and kind, e.g.:",
+            "    globusiri iri login ALCF_CRUX --prompt-login",
+            "    globusiri https login ALCF_CRUX --prompt-login",
+            "(open the link in a private browser window and sign in with the site's own account)"])
+    return Part(title, True, facts)
+
+
+def _same_dir(a: str, b: str) -> bool | None:
+    try:
+        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
+    except OSError:
+        return None
+
+
+def _runs_part(s: CronSetup, logs: Path, scheduled: bool) -> Part:
+    month = datetime.now().strftime("%Y-%m")
+    facts, fix, ok = [], [], True
+    for task in s.tasks:
+        log_file = logs / "cron" / f"{task}.{month}.log"
+        ends = [l for l in _log_tail(log_file, 50) if " end: " in l]
+        if not ends:
+            ok = False
+            waiting = "" if scheduled else " (it starts once the schedule is set up)"
+            facts.append(f"{task:14s} has not run this month{waiting}")
+            continue
+        when = ends[-1].split("]", 1)[0].lstrip("[")
+        rc = ends[-1].rsplit("rc=", 1)[-1].strip()
+        if rc == "0":
+            facts.append(f"{task:14s} last run {when}: OK")
         else:
             ok = False
-            out.append(f"crontab: no ferret block on {socket.gethostname()} (crontabs are per node: "
-                       f"check the node it was installed on)")
-    else:
-        out.append(f"acron  : `acrontab -l` should list {len(s.tasks)} lines running {s.runner}")
-    logs = Path(os.path.expandvars(s.work_dir)).expanduser() / "logs"
-    month = datetime.now().strftime("%Y-%m")
-    for t in s.tasks:
-        tail = [l for l in _log_tail(logs / "cron" / f"{t}.{month}.log", 20) if "end:" in l or "ALERT" in l][-1:]
-        out.append(f"{t:14s}: {tail[0] if tail else 'no run logged this month'}")
-        ok &= bool(tail) and "rc=0" in tail[0]
+            facts.append(f"{task:14s} last run {when}: FAILED (rc={rc}); log: {log_file}")
+    if not ok:
+        fix.append("to run one now, the way the cron does:   ferret auth cron run validate")
+        fix.append("(or refresh_iri, refresh_https, refresh_e2e; a failure is explained in part 5)")
+    return Part("Runs this month", ok, facts, fix)
+
+
+def _validate_part(logs: Path) -> Part:
     checks = last_validate_run(logs / "validate.jsonl")
-    if checks:
-        counts = {st: sum(1 for c in checks if c.get("status") == st) for st in ("OK", "WARN", "FAIL")}
-        out.append(f"last validate: {len(checks)} checks, {counts['FAIL']} FAIL, {counts['WARN']} WARN")
-        for c in checks:
-            if c.get("status") in ("FAIL", "WARN"):
-                out.append(f"  {c.get('status'):4} {c.get('site') or '-'} {c.get('kind')} {c.get('check')}: "
-                           f"{str(c.get('detail', ''))[:160]}")
-        ok &= counts["FAIL"] == 0
-    return out, ok
+    title = "Last token check (`globusiri validate`)"
+    if not checks:
+        return Part(title, False, ["no check recorded yet"], ["ferret auth cron run validate"])
+    bad = [c for c in checks if c.get("status") in ("FAIL", "WARN")]
+    fails = sum(c.get("status") == "FAIL" for c in checks)
+    warns = len(bad) - fails
+    facts = [f"{len(checks)} check{'s' * (len(checks) != 1)}: {fails} failed, {warns} warning{'s' * (warns != 1)}"]
+    fix = []
+    for c in bad:
+        detail = str(c.get("detail", ""))
+        facts.append(f"{c.get('status')} {c.get('site') or '-'} {c.get('kind')} {c.get('check')}: {detail[:160]}")
+        fix += _fix_for(c)
+    if fix:
+        fix.append("then check again:   ferret auth cron run validate")
+    return Part(title, fails == 0, facts, list(dict.fromkeys(fix)))
+
+
+def _fix_for(check: dict) -> list[str]:
+    """Plain steps for one failed check: GlobusIRI's own `run: ...` advice, explained."""
+    detail = str(check.get("detail", ""))
+    command = detail.split("run: ", 1)[1].strip() if "run: " in detail else ""
+    if "401" in detail or "rejected" in detail:
+        login = command or f"globusiri {check.get('kind')} login {check.get('site')} --force"
+        if "--prompt-login" not in login:
+            login += " --prompt-login"
+        return [f"{check.get('site')} refused the {check.get('kind')} token: log in again.",
+                f"    {login}",
+                "    open the link in a private browser window and sign in with the site's own",
+                "    account (for ALCF: your ALCF/Argonne identity, not CERN)"]
+    if command:
+        return [f"    {command}"]
+    return []
 
 
 def last_validate_run(path: Path, max_lines: int = 500) -> list[dict]:
