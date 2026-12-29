@@ -7,11 +7,33 @@ Crux, Polaris, Aurora) its AMI lookup then fails with "Network is unreachable" (
 Python loads this file at start-up when its folder is on PYTHONPATH. It changes nothing when
 https_proxy is unset, for hosts in no_proxy, or for connections already made to the proxy. Use it by
 hand, for the jobs that need it: see README.md here.
+
+Python loads only the first sitecustomize.py on sys.path, so this one would hide any that the
+release itself ships. It therefore runs the next one it finds after its own folder (_run_next),
+first, so whatever the release sets up there (paths to packages such as idna) still happens.
 """
 import http.client
 import os
+import sys
 import urllib.parse
 import urllib.request
+
+
+def _run_next() -> None:
+    """Run the next sitecustomize.py on sys.path after this file's folder, as Python would have."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for folder in list(sys.path):
+        if os.path.abspath(folder or os.curdir) == here:
+            continue
+        path = os.path.join(folder or os.curdir, "sitecustomize.py")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                code = compile(f.read(), path, "exec")
+            exec(code, {"__name__": "sitecustomize", "__file__": path})   # noqa: S102  (the release's own file)
+            return
+
+
+_run_next()
 
 _init = http.client.HTTPSConnection.__init__
 
