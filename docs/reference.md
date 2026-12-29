@@ -476,6 +476,11 @@ ferret e2e sync           crux:/lus/eagle/projects/P/data perlmutter:/global/cfs
   pairs; nothing is submitted.
 - The copy is one tracked GlobusIRI transfer run (a stage-in to DST's site from SRC's endpoint), so
   `ferret status RUN` and `globusiri e2e task ID` follow it. `--no-wait` returns after submitting.
+- When it ends, it prints what Globus did (files copied, files skipped because they were already
+  there) and checks the result: both folders are listed again and every source file is shown by its
+  absolute destination path as `OK` (same size), `MISSING` or `SIZE DIFFERS`. Any file not `OK`
+  ends the command with 1.
+- `ferret e2e check SRC DST` runs only that check (read only), e.g. after `--no-wait`.
 - `--sync-level`: `exists` copies only missing files; `size` (default), `mtime`, `checksum` also
   replace files that differ that way. Nothing is ever deleted at the destination.
 - Symlinks are skipped; a folder with more than 100000 files is refused (`--max-files N`).

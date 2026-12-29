@@ -10,6 +10,9 @@ module adds what a folder copy needs on top of it:
     plan_pairs(src, dst, files)     (source file, destination file) in mount paths, folders kept
     sync(g, src, dst, ...)          the tracked GlobusIRI transfer run (e2e_submit, as stage-in to
                                     the destination site from the source site's endpoint)
+    compare(g, src, dst)            each source file against the destination: OK (same size),
+                                    MISSING or SIZE DIFFERS, with absolute destination paths
+    task_counts(g, task_ids)        what Globus did: files copied and skipped (already there)
 
 Paths are the facility mount paths (/lus/eagle/..., /global/cfs/...); each endpoint's path_map in
 GlobusIRI's sites.yaml turns them into Globus paths. Nothing is deleted at the destination: Globus
@@ -79,26 +82,89 @@ def resolve(g, text: str, *, site_loader=None) -> Side:
     return Side(site, gsite, endpoint, path)
 
 
-def list_files(g, side: Side, *, max_files: int = DEFAULT_MAX_FILES, transfer=None) -> list[str]:
-    """Every regular file below the folder, as paths relative to it (sorted), listed through Globus
-    Transfer on the side's endpoint. Read only. Raises SyncError past max_files."""
+def listing(g, side: Side, *, max_files: int = DEFAULT_MAX_FILES, transfer=None,
+            missing_ok: bool = False) -> dict[str, int]:
+    """{relative path: size in bytes} for every regular file below the folder, listed through Globus
+    Transfer on the side's endpoint. Read only; symlinks are skipped. Raises SyncError past max_files.
+    missing_ok: a folder that does not exist (yet) lists as empty instead of raising."""
     tc = transfer or g._transfer()            # GlobusIRI's Transfer client, on the e2e token
-    found: list[str] = []
+    found: dict[str, int] = {}
     pending = [""]
     while pending:
         rel_dir = pending.pop()
         where = posixpath.join(side.globus_path, rel_dir) if rel_dir else side.globus_path
-        listing = tc.call(f"list {side.endpoint.label}:{where}",
-                          lambda c, p=where: c.operation_ls(side.endpoint.id, path=p))
-        for entry in listing:
+        try:
+            entries = tc.call(f"list {side.endpoint.label}:{where}",
+                              lambda c, p=where: c.operation_ls(side.endpoint.id, path=p))
+        except Exception as exc:
+            if missing_ok and not rel_dir and _not_found(exc):
+                return {}
+            raise
+        for entry in entries:
             name = posixpath.join(rel_dir, entry["name"]) if rel_dir else entry["name"]
             if entry.get("type") == "dir":
                 pending.append(name)
             elif entry.get("type") == "file":
-                found.append(name)
+                found[name] = int(entry.get("size") or 0)
                 if len(found) > max_files:
                     raise SyncError(f"more than {max_files} files below {side}; give --max-files N to allow it")
-    return sorted(found)
+    return found
+
+
+def _not_found(exc: Exception) -> bool:
+    """A Globus listing error that means the folder is not there (ClientError.NotFound, 404)."""
+    text = f"{getattr(exc, 'code', '')} {getattr(exc, 'http_status', '')} {exc}"
+    return "NotFound" in text or "404" in text or "not found" in text.lower()
+
+
+def list_files(g, side: Side, *, max_files: int = DEFAULT_MAX_FILES, transfer=None) -> list[str]:
+    """Every regular file below the folder, as sorted paths relative to it (see listing)."""
+    return sorted(listing(g, side, max_files=max_files, transfer=transfer))
+
+
+@dataclass
+class FileCheck:
+    """One source file compared with its copy: state OK, MISSING or SIZE DIFFERS."""
+    rel: str
+    dst_path: str          # absolute destination path (mount path)
+    src_size: int
+    dst_size: int | None   # None: not at the destination
+
+    @property
+    def state(self) -> str:
+        if self.dst_size is None:
+            return "MISSING"
+        return "OK" if self.dst_size == self.src_size else "SIZE DIFFERS"
+
+
+def compare(g, src: Side, dst: Side, *, max_files: int = DEFAULT_MAX_FILES,
+            src_files: dict[str, int] | None = None) -> list[FileCheck]:
+    """Each source file against the destination (sizes, listed on both endpoints; read only).
+    Files that are only at the destination are not reported: a sync never deletes them."""
+    src_files = src_files if src_files is not None else listing(g, src, max_files=max_files)
+    dst_files = listing(g, dst, max_files=max_files + len(src_files), missing_ok=True)
+    return [FileCheck(rel, posixpath.join(dst.path, rel), size, dst_files.get(rel))
+            for rel, size in sorted(src_files.items())]
+
+
+def run_task_ids(state: dict) -> list[str]:
+    """The Globus task ids of a GlobusIRI transfer run: kept per step (steps.<step>.task_ids)."""
+    ids = list(state.get("task_ids") or [])
+    for step in (state.get("steps") or {}).values():
+        if isinstance(step, dict):
+            ids += [t for t in step.get("task_ids") or [] if t not in ids]
+    return ids
+
+
+def task_counts(g, task_ids) -> list[dict]:
+    """Globus's own numbers for each task: status, files, copied, skipped (already there)."""
+    out = []
+    for task_id in task_ids or []:
+        info = g.e2e_task(task_id) or {}
+        out.append({"task_id": task_id, "status": info.get("status") or info.get("nice_status"),
+                    "files": info.get("files"), "copied": info.get("files_transferred"),
+                    "skipped": info.get("files_skipped")})
+    return out
 
 
 def plan_pairs(src: Side, dst: Side, files: list[str]) -> list[tuple[str, str]]:
@@ -114,11 +180,12 @@ def sync(g, src: Side, dst: Side, *, sync_level: str = "size", wait: bool = True
         raise SyncError(f"sync level '{sync_level}' is not one of {', '.join(SYNC_LEVELS)}")
     if src.endpoint.id == dst.endpoint.id and src.globus_path == dst.globus_path:
         raise SyncError("source and destination are the same folder")
-    files = list_files(g, src, max_files=max_files)
-    if not files:
+    sizes = listing(g, src, max_files=max_files)
+    if not sizes:
         raise SyncError(f"no files below {src}")
+    files = sorted(sizes)
     pairs = plan_pairs(src, dst, files)
-    out = {"files": len(files), "pairs": pairs}
+    out = {"files": len(files), "pairs": pairs, "bytes": sum(sizes.values())}
     if dry_run:
         g.e2e_plan(dst.gsite, "stagein", pairs=pairs, endpoint=src.endpoint.label)   # checks the paths map
         return out
@@ -126,4 +193,8 @@ def sync(g, src: Side, dst: Side, *, sync_level: str = "size", wait: bool = True
     state = g.e2e_submit(dst.gsite, "stagein", pairs=pairs, endpoint=src.endpoint.label,
                          sync_level=sync_level, wait=wait, echo=echo)
     out.update(state if isinstance(state, dict) else {"state": state})
+    out["task_ids"] = run_task_ids(out)
+    if wait:                                   # the transfer has ended: what Globus did, then what is there
+        out["tasks"] = task_counts(g, out["task_ids"])
+        out["checks"] = compare(g, src, dst, max_files=max_files, src_files=sizes)
     return out

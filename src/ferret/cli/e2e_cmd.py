@@ -23,6 +23,11 @@ def add_parsers(sub) -> None:
                     help="submit and return; `ferret status RUN` or `globusiri e2e task ID` follows it")
     dryrun.add_args(sp)
     sp.set_defaults(fn=cmd_sync)
+    sp = e_sub.add_parser("check", help="compare a folder's files at two sites (read only): sizes, absolute paths")
+    sp.add_argument("src", metavar="SRC", help="SITE:/folder that was copied from")
+    sp.add_argument("dst", metavar="DST", help="SITE:/folder it was copied into")
+    sp.add_argument("--max-files", type=int, default=None, help="refuse folders with more files (default 100000)")
+    sp.set_defaults(fn=cmd_check)
 
 
 def cmd_sync(args) -> int:
@@ -55,11 +60,61 @@ def cmd_sync(args) -> int:
             print(f"  to fix: {fix}")
         return CLI.FAILED
     status = result.get("status") or "submitted"
-    print(f"[ferret] {result['files']} file(s); run {result.get('run_id', '?')}: {status}"
-          + (f"; Globus task(s) {', '.join(result['task_ids'])}" if result.get("task_ids") else ""))
+    print(f"[ferret] {result['files']} file(s), {_size(result.get('bytes'))}; run {result.get('run_id', '?')}: {status}")
+    for t in result.get("tasks") or []:
+        print(f"  Globus task {t['task_id']}: {t['status']}; {t['files']} file(s): {t['copied']} copied, "
+              f"{t['skipped']} skipped (already at the destination with the same {args.sync_level})")
     if args.no_wait:
-        print(f"  follow it: ferret status {result.get('run_id', 'RUN')} --watch")
-    return CLI.FAILED if status in FAILED_STATES else CLI.OK
+        print(f"  follow it: ferret status {result.get('run_id', 'RUN')} --watch; "
+              f"then check: ferret e2e check {args.src} {args.dst}")
+        return CLI.FAILED if status in FAILED_STATES else CLI.OK
+    bad = print_checks(result.get("checks") or [])
+    return CLI.FAILED if status in FAILED_STATES or bad else CLI.OK
+
+
+def print_checks(checks) -> int:
+    """Every source file's copy, by absolute destination path, then a verdict. Returns how many are not OK."""
+    bad = [c for c in checks if c.state != "OK"]
+    print(f"  check: {len(checks) - len(bad)} of {len(checks)} file(s) at the destination with the source's size")
+    for c in checks:
+        size = _size(c.dst_size) if c.dst_size is not None else f"(source {_size(c.src_size)})"
+        print(f"    {c.state:12s} {c.dst_path}  {size}")
+    if bad:
+        print(f"[ferret] {len(bad)} file(s) not copied correctly; run the same sync again, or see "
+              "`globusiri e2e task ID --failures`")
+    return len(bad)
+
+
+def _size(n) -> str:
+    """Bytes for people: 1.2 GB, 340 kB, 12 B."""
+    if n is None:
+        return "?"
+    for unit in ("B", "kB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n} B"
+
+
+def cmd_check(args) -> int:
+    """Compare SRC's files with DST's (read only): every file's absolute destination path and state."""
+    from .. import e2e_sync as E
+    from ..backends.globus_common import client
+    g = client()
+    try:
+        src, dst = E.resolve(g, args.src), E.resolve(g, args.dst)
+        checks = E.compare(g, src, dst, max_files=args.max_files or E.DEFAULT_MAX_FILES)
+    except E.SyncError as exc:
+        print(f"[ferret] {exc}")
+        return CLI.USAGE
+    except Exception as exc:                          # noqa: BLE001  (a listing refused: say why)
+        print(f"[ferret] cannot list: {exc}")
+        fix = getattr(exc, "fix", None)
+        if fix:
+            print(f"  to fix: {fix}")
+        return CLI.BACKEND
+    print(f"[ferret] {src} -> {dst}")
+    return CLI.FAILED if print_checks(checks) else CLI.OK
 
 
 def _dry_run(g, E, src, dst, args, limit, token_summary) -> int:
