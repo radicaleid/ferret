@@ -663,3 +663,29 @@ def test_a_task_that_wrote_nothing_in_its_folder_is_said_with_a_sign(tmp_path):
                   FAIL_TASK="1")
     assert "WARNING: task 1 wrote nothing in its own folder" in res.stderr and "and it failed (exit 7)" in res.stderr
     assert "WARNING: task 0 wrote nothing" not in res.stderr
+
+
+PYCACHE_SCRIPT = '''#!/bin/bash
+mkdir -p "$FERRET_RUN_DIR/__pycache__" __pycache__
+echo cache > "$FERRET_RUN_DIR/__pycache__/sitecustomize.cpython-313.pyc"
+echo cache > __pycache__/mod.cpython-313.pyc
+echo result > out.txt
+'''
+
+
+def test_python_byte_code_caches_are_not_packed(tmp_path):
+    """2026-12-29: the SPOT shim on PYTHONPATH left $FERRET_RUN_DIR/__pycache__ in the results.
+    Byte-code caches are never packed, nor listed as left out."""
+    wf = workflow(tmp_path)
+    (wf / "t.sh").write_text(PYCACHE_SCRIPT)
+    jobs, _ = adopt.plan(wf / "t.sh", [], CRUX, presets=["none"], container=adopt.Container("none"),
+                         placement=adopt.Placement(upload_dir=wf))
+    res, _ = _run(tmp_path, jobs[0])
+    assert res.returncode == 0, res.stderr
+    import tarfile
+    with tarfile.open(tmp_path / "run0" / "results.tgz") as tgz:
+        names = tgz.getnames()
+        manifest = next((tgz.extractfile(n).read().decode() for n in names if n.endswith("results_manifest.txt")), "")
+    assert any(n.endswith("work/out.txt") for n in names)
+    assert not any(n.endswith(".pyc") for n in names), names
+    assert ".pyc" not in manifest
