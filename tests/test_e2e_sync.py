@@ -249,3 +249,27 @@ def test_command_failed_transfer_exits_1(cli):
 def test_command_bad_side_exits_2(cli, capsys):
     assert e2e_cmd.cmd_sync(_args(src="crux:relative")) == 2
     assert "SITE:/absolute/folder" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- the backend boundary
+
+def test_transfer_client_is_reached_through_globus_common():
+    from ferret.backends.globus_common import transfer_client
+    g = FakeGlobusIRI()
+    assert transfer_client(g) is g.transfer
+
+
+def test_transfer_client_missing_says_to_update_globusiri():
+    from ferret.backends.base import BackendError
+    from ferret.backends.globus_common import transfer_client
+    with pytest.raises(BackendError, match="update globusiri"):
+        transfer_client(object())
+
+
+def test_e2e_sync_does_not_import_the_iri_job_backend():
+    """A Globus Compute layer reuses e2e_sync: it must not pull in backends/globusiri.py."""
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(E))
+    names = {(n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert not any(m.endswith("globusiri") and "globus_common" not in m for m in names), names

@@ -12,10 +12,16 @@ each other, so a Compute layer does not load the IRI job code it replaces.
     token_summary(g, site, kinds)  read-only expiry of each token (dry runs)
     stage_in / stage_out           files to and from the facility over Globus HTTPS
                                    (Globus Transfer: g.e2e_stagein / g.e2e_stageout, same arguments)
+    transfer_client(g)             GlobusIRI's Globus Transfer client, on the e2e token
+                                   (ferret.e2e_sync uses it: folders between sites' storage, sync(),
+                                   and the per-file check of a copy, compare())
 
 Extension point: a Globus Compute layer keeps using these for tokens, the site's project and run
 areas (GlobusIRI's sites.yaml) and moving files, and replaces only the job calls (IRI submit,
-status, cancel) with Globus Compute's (see globuscompute.py).
+status, cancel) with Globus Compute's (see globuscompute.py). For folders or large inputs it can
+stage with ferret.e2e_sync.sync() (Globus Transfer, a tracked GlobusIRI transfer run) instead of
+stage_in, and check a stage-out with e2e_sync.compare(). Globus Compute's own login (its SDK's
+token) is not one of GlobusIRI's kinds: ensure_tokens does not cover it.
 """
 from __future__ import annotations
 
@@ -180,6 +186,17 @@ def token_summary(g, site: str, kinds=("iri", "https")) -> list[dict]:
 
 
 # ============================================================================ data movement
+
+def transfer_client(g):
+    """GlobusIRI's Globus Transfer client (on the e2e token): .call(what, fn) runs fn(TransferClient)
+    and turns Globus errors into GlobusIRI's, with the login that fixes them. The one place Ferret
+    reaches GlobusIRI's Transfer client, so a change there is met only here."""
+    try:
+        return g._transfer()
+    except AttributeError as exc:
+        raise BackendError("this GlobusIRI has no Transfer client (GlobusIRI._transfer); "
+                           "update globusiri for `ferret e2e`") from exc
+
 
 def stage_in(g, site: str, files: list[str], remote_dir: str) -> list:
     """Upload local files into remote_dir on the facility (Globus HTTPS; the folder is made if missing).

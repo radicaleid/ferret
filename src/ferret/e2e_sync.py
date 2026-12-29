@@ -19,6 +19,9 @@ GlobusIRI's sites.yaml turns them into Globus paths. Nothing is deleted at the d
 only adds or replaces files (sync_level: exists = copy what is missing, size / mtime / checksum =
 also replace files that differ). Needs the e2e token (`globusiri e2e login`), with consent for
 both endpoints.
+
+Backends: this uses only backends.globus_common (the Transfer client) and GlobusIRI's transfer
+runs, never IRI's job calls, so a Globus Compute layer can stage with it unchanged.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import posixpath
 from dataclasses import dataclass
 
 from .backends.base import BackendError
+from .backends.globus_common import transfer_client
 
 SYNC_LEVELS = ("exists", "size", "mtime", "checksum")
 DEFAULT_MAX_FILES = 100_000          # a folder bigger than this is refused (raise it with --max-files)
@@ -87,7 +91,7 @@ def listing(g, side: Side, *, max_files: int = DEFAULT_MAX_FILES, transfer=None,
     """{relative path: size in bytes} for every regular file below the folder, listed through Globus
     Transfer on the side's endpoint. Read only; symlinks are skipped. Raises SyncError past max_files.
     missing_ok: a folder that does not exist (yet) lists as empty instead of raising."""
-    tc = transfer or g._transfer()            # GlobusIRI's Transfer client, on the e2e token
+    tc = transfer or transfer_client(g)       # GlobusIRI's Transfer client, on the e2e token
     found: dict[str, int] = {}
     pending = [""]
     while pending:
