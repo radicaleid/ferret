@@ -27,7 +27,7 @@ ferret --site crux adopt submit --no-retry --upload examples/spot \
 ferret status <run id> --watch                                                         # ends with: payload: exit 0 (task 0) (log)
 ```
 
-Add `--dry-run` after `submit` to check it first. `--upload examples/spot` sends this folder's files with the job, the shim included, and `$FERRET_RUN_DIR` is where they land. The second `--setup` must come after `asetup`, which sets `PYTHONPATH` itself. The single quotes keep `$FERRET_RUN_DIR` for the job to fill in.
+Add `--dry-run` after `submit` to check it first. `--upload examples/spot` sends this folder's files with the job, the shim included, and `$FERRET_RUN_DIR` is where they land. The second `--setup` must come after `asetup`, which sets `PYTHONPATH` itself. The shim runs the release's own `sitecustomize.py` (if there is one) before its own patch, since Python loads only the first file of that name. The single quotes keep `$FERRET_RUN_DIR` for the job to fill in.
 
 To check only the AMI lookup, without the simulation: run `timeout 120 GetTfCommand.py --AMI s4369` as the job script, with the same `--upload` and `--setup` lines. It prints the tag's Sim_tf options.
 

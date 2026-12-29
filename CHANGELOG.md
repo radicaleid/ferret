@@ -12,6 +12,9 @@
 - **PBS sites (Crux): a plain script whose own arguments contain `--` was taken for `qsub -- COMMAND`.** The site's batch script was skipped, so the job lost its `#PBS` walltime (a "no time limit" warning that needed `--yes`) and the summary said "submitted through None". Only a `--` that ends qsub's own options means a command now (`options.pbs_runs_command`), and never for a plain script. Seen with `examples/atlas/nested_alrb.sh -- ... -- FullSim_ttbar_mt_SPOT.sh 8 8`.
 - `--set resources.walltime=...` no longer leaves the "no time limit in the submission" warning behind when the submission itself has no walltime.
 
+### Fixed
+- **SPOT proxy shim (`examples/spot/sitecustomize.py`) no longer hides the release's own `sitecustomize.py`.** Python loads only the first one on `sys.path`, so with the shim's folder first on `PYTHONPATH` the release's never ran. Suspected cause of RDOtoRDOTrigger's `ModuleNotFoundError: No module named 'idna'` (pycrest → requests) on Crux, 2026-12-29. The shim now runs the next `sitecustomize.py` after its own folder, then patches `HTTPSConnection` as before.
+
 ## Unreleased: cleanup and Globus Compute preparation (branch chore/cleanup-and-globus-compute-prep)
 
 Job format 41: bundles rendered before it are refused until rendered again (`ferret adopt render`), as for every format change.
