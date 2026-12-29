@@ -3,10 +3,19 @@ from __future__ import annotations
 
 import argparse
 
-from . import adopt_cmd, auth_cmd, config_cmd, cvmfs_cmd, runs_cmd, site_cmd, vet_cmd
+from . import (
+    adopt_cmd,
+    auth_cmd,
+    config_cmd,
+    cvmfs_cmd,
+    e2e_cmd,
+    runs_cmd,
+    site_cmd,
+    vet_cmd,
+)
 
 # the command groups, in the order `ferret --help` lists them; each module has add_parsers(sub)
-COMMAND_GROUPS = (config_cmd, site_cmd, adopt_cmd, runs_cmd, auth_cmd, vet_cmd, cvmfs_cmd)
+COMMAND_GROUPS = (config_cmd, site_cmd, adopt_cmd, runs_cmd, auth_cmd, vet_cmd, cvmfs_cmd, e2e_cmd)
 
 
 class UsageError(Exception):

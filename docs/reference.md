@@ -461,6 +461,28 @@ ferret --site crux --site-set cvmfs.mount=none adopt submit --preset none --cont
 
 The image needs `git`, `curl`, `rpm2cpio` and `cpio`; the script names the first one missing. `cvmfs.mount: none` works for any job that needs the image but not `/cvmfs` (`null`, as on Perlmutter, still means the node's own `/cvmfs`).
 
+## Copying folders between sites: `ferret e2e sync`
+
+`ferret e2e sync SRC DST` copies a folder from one site's storage to another's with Globus Transfer
+(GlobusIRI's e2e). SRC and DST are `SITE:/folder` with the facility's mount paths; each site's e2e
+endpoint and `path_map` come from GlobusIRI's sites.yaml.
+
+```bash
+ferret e2e sync --dry-run crux:/lus/eagle/projects/P/data perlmutter:/global/cfs/cdirs/m/data
+ferret e2e sync           crux:/lus/eagle/projects/P/data perlmutter:/global/cfs/cdirs/m/data
+```
+
+- The dry run lists the source on its endpoint (read only), checks the plan and shows the first file
+  pairs; nothing is submitted.
+- The copy is one tracked GlobusIRI transfer run (a stage-in to DST's site from SRC's endpoint), so
+  `ferret status RUN` and `globusiri e2e task ID` follow it. `--no-wait` returns after submitting.
+- `--sync-level`: `exists` copies only missing files; `size` (default), `mtime`, `checksum` also
+  replace files that differ that way. Nothing is ever deleted at the destination.
+- Symlinks are skipped; a folder with more than 100000 files is refused (`--max-files N`).
+- Needs the e2e token: `globusiri e2e login`, which asks you to sign in to every endpoint in
+  `e2e.endpoints` that has `data_access: true`. Without an account at one of them (BNL, say), set
+  its `data_access: false` in sites.yaml before logging in.
+
 ## Token upkeep with cron
 
 `ferret auth cron` keeps the GlobusIRI tokens fresh without anyone logged in. It ships one runner, `src/ferret/cron/globusiri_cron.sh`, which refreshes the iri, https and e2e tokens and runs a live `globusiri validate`, with a lock, monthly logs and alerts. What differs between hosts comes from a profile in `configs/cron/hosts.yaml` (`improv`, `lxplus`, `default`), chosen from the hostname or with `--profile`:
