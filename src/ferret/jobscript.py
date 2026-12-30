@@ -304,9 +304,10 @@ RESULTS_ARCHIVE = "results.tgz"
 RESULTS_MANIFEST = "results_manifest.txt"
 RESULTS_DEFAULTS = {"enabled": True, "max_file_mb": 500, "max_total_mb": 5000, "exclude": []}
 # never packed: Ferret's and GlobusIRI's own files (its job script, and the stdout/stderr it downloads
-# anyway), and the archives themselves
+# anyway), the archives themselves, and Python's byte-code caches (__pycache__/*.pyc: written next
+# to any .py the job imports from its folders, e.g. the SPOT proxy shim on PYTHONPATH, 2026-12-29)
 RESULTS_ALWAYS_EXCLUDED = [SCRATCH_DIR + "/*", ".globusiri*", "executable_batch*", "*_stdout.txt", "*_stderr.txt",
-                           RESULTS_ARCHIVE, "jobrecord.tgz", RESULTS_MANIFEST]
+                           RESULTS_ARCHIVE, "jobrecord.tgz", RESULTS_MANIFEST, "*.pyc"]
 
 
 def results_settings(site: dict, overrides: dict | None = None) -> dict:
